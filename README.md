@@ -22,6 +22,20 @@ Beta 2 was checked in the Opus viewer pane for forward and backward clicks while
 
 This version supports common media files on the filesystem. Playlist playback, track selection, and subtitle controls are outside its scope. The binaries are unsigned. This community project was built with OpenAI Codex and tested by an Opus user. It is independent of GPSoftware and VideoLAN.
 
+## Roadmap
+
+1. ~~Play local video and audio in the viewer pane while keeping Opus responsive as you browse.~~ Beta 1
+2. ~~Click or drag the seek bar to jump to a point in a clip, even while paused.~~ Beta 2
+3. **Up next for Beta 3 — VLC-style playback controls.** Put the seek bar and time display above a compact row with play/pause, replay, a speaker button, and volume. Keep the controls usable in a narrow Opus pane and preserve click-to-seek while paused.
+4. Remember volume and mute after restarting Opus.
+5. Choose whether a newly selected file plays automatically or opens paused.
+6. Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
+7. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
+8. Add playback speed controls with a one-click return to normal speed.
+9. Add fullscreen playback that returns to the same point in the viewer pane.
+
+Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
+
 ## Feedback
 
 Open a GitHub issue with your Opus and VLC versions, the file format and codec if known, and whether the issue occurs on selection, during playback, or when seeking.
