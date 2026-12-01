@@ -13,3 +13,19 @@ struct Session {
 inline LONG readValue(volatile LONG& v) { return InterlockedCompareExchange(&v, 0, 0); }
 inline void setValue(volatile LONG& v, LONG n) { InterlockedExchange(&v, n); }
 
+constexpr unsigned PreviewWidth = 960, PreviewHeight = 540;
+constexpr unsigned PreviewBytes = PreviewWidth * ((PreviewHeight + 31) & ~31u) * 4;
+struct PreviewFrame {
+    volatile LONG busy;
+    unsigned width, height, pitch;
+    DWORD padding[4]; // VLC requires the start of each plane to be 32-byte aligned.
+    alignas(32) BYTE pixels[PreviewBytes];
+};
+struct PreviewFrames {
+    volatile LONG latest; // One-based index; zero until the first complete frame.
+    // 0 until the track is inspected, -1 when only the picture dimensions are known.
+    volatile LONG displayAspectMillionths;
+    DWORD padding[6];
+    PreviewFrame slots[3];
+};
+

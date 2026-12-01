@@ -148,6 +148,32 @@ def seek_gesture(fraction, drag_to=None):
 try:
     mapping, s = start(video)
     wait(lambda: s.frames >= 10 and s.audioBuffers > 0)
+    # A sibling capturing the mouse represents the host file list, outside the viewer.
+    file_list = tk.Frame(root)
+    file_list.place(x=0, y=0, width=2, height=2)
+    root.update()
+    user.SetCapture.argtypes = [W.HWND]
+    user.GetCapture.restype = W.HWND
+    user.SetCapture(file_list.winfo_id())
+    try:
+        assert user.GetCapture() == file_list.winfo_id()
+        initial_thumb = send(get(103), 0x400, 0, 0)
+        initial_frames = s.frames
+        wait(lambda: s.frames >= initial_frames + 12)
+        assert send(get(103), 0x400, 0, 0) == initial_thumb
+        load(second)
+        load(video)
+        until = time.monotonic() + .45
+        wait(lambda: time.monotonic() >= until)
+        assert not helper_names(), "decoder started during host selection"
+    finally:
+        user.ReleaseCapture()
+        file_list.destroy()
+    session.after = time.monotonic() + .35
+    mapping, s = session()
+    wait(lambda: s.frames >= 10 and s.audioBuffers > 0)
+    assert s.path == str(video)
+    print("Host selection: frames advanced, toolbar yielded, only the final selection opened on release", flush=True)
     print(f"MP4: {s.frames} displayed frames, {s.lostFrames} lost, {s.audioBuffers} played audio buffers", flush=True)
     click(101)
     wait(lambda: s.state == 2)

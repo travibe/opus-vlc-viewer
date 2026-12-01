@@ -70,6 +70,8 @@ struct Pane {
     wchar_t tipText[64]{};
     ~Pane() { if (icons) DeleteObject(icons); }
     HANDLE job{}, process{}, mapping{};
+    HANDLE pictureMapping{};
+    PreviewFrames* pictures{};
     Session* session{};
     std::wstring path;
     bool dragging{}, registered{};
@@ -94,6 +96,9 @@ struct Pane {
         }
         if (session) { UnmapViewOfFile(session); session = nullptr; }
         if (mapping) { CloseHandle(mapping); mapping = nullptr; }
+        if (pictures) { UnmapViewOfFile(pictures); pictures = nullptr; }
+        if (pictureMapping) { CloseHandle(pictureMapping); pictureMapping = nullptr; }
+        if (surface) InvalidateRect(surface,nullptr,TRUE);
         if (registered) registerLock(L"");
         dragging = false;
     }
@@ -106,6 +111,12 @@ struct Pane {
         if (!mapping || GetLastError() == ERROR_ALREADY_EXISTS) return false;
         session = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Session)));
         if (!session || FAILED(StringCchCopyW(session->path, _countof(session->path), path.c_str()))) return false;
+        if (mediaType(path.c_str()) == DVPMajorType_Movie) {
+            pictureMapping = CreateFileMappingW(INVALID_HANDLE_VALUE,nullptr,PAGE_READWRITE,0,sizeof(PreviewFrames),(name+L"-frames").c_str());
+            if (!pictureMapping || GetLastError() == ERROR_ALREADY_EXISTS) return false;
+            pictures = static_cast<PreviewFrames*>(MapViewOfFile(pictureMapping,FILE_MAP_ALL_ACCESS,0,0,sizeof(PreviewFrames)));
+            if (!pictures) return false;
+        }
         session->surface = reinterpret_cast<UINT64>(surface);
         session->volume = readValue(savedVolume); session->mute = readValue(savedMute); session->seekTo = -1;
         job = CreateJobObjectW(nullptr, nullptr);
@@ -134,6 +145,45 @@ struct Pane {
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), module, nullptr);
         SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return c;
+    }
+    void paintFrame(HDC dc) {
+        RECT bounds{}; GetClientRect(surface,&bounds);
+        const LONG index = readValue(pictures->latest);
+        const LONG aspect=readValue(pictures->displayAspectMillionths);
+        if (index < 1 || index > 3 || !aspect) { FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH))); return; }
+        auto& frame = pictures->slots[index-1];
+        if (InterlockedCompareExchange(&frame.busy,1,0) != 0) return;
+        const unsigned w=frame.width,h=frame.height,pitch=frame.pitch;
+        if (w && w<=PreviewWidth && h && h<=PreviewHeight && pitch >= w*4 && pitch <= PreviewWidth*4) {
+            const double ratio=aspect > 0 ? aspect/1000000.0 : double(w)/h;
+            const int width=static_cast<int>(std::min<double>(bounds.right,bounds.bottom*ratio)+.5);
+            const int height=static_cast<int>(std::min<double>(bounds.bottom,bounds.right/ratio)+.5);
+            const int left=(bounds.right-width)/2, top=(bounds.bottom-height)/2;
+            BITMAPINFO info{};
+            info.bmiHeader = {sizeof(BITMAPINFOHEADER),static_cast<LONG>(pitch/4),-static_cast<LONG>(h),1,32,BI_RGB};
+            int saved=SaveDC(dc);
+            SetStretchBltMode(dc,COLORONCOLOR);
+            StretchDIBits(dc,left,top,width,height,0,0,w,h,frame.pixels,&info,DIB_RGB_COLORS,SRCCOPY);
+            GdiFlush(); // Finish reading the mapped pixels before the helper can reuse them.
+            ExcludeClipRect(dc,left,top,left+width,top+height);
+            FillRect(dc,&bounds,static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            RestoreDC(dc,saved);
+        }
+        setValue(frame.busy,0);
+    }
+    static LRESULT CALLBACK surfaceProc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR data) {
+        auto pane=reinterpret_cast<Pane*>(data);
+        if (msg == WM_NCDESTROY) RemoveWindowSubclass(w,surfaceProc,id);
+        if (pane->pictures) {
+            if (msg == WM_ERASEBKGND) return TRUE;
+            if (msg == WM_PRINTCLIENT) { pane->paintFrame(reinterpret_cast<HDC>(wp)); return 0; }
+            if (msg == WM_PAINT) {
+                PAINTSTRUCT ps{};
+                HDC dc=BeginPaint(w,&ps); pane->paintFrame(dc); EndPaint(w,&ps);
+                return 0;
+            }
+        }
+        return DefSubclassProc(w,msg,wp,lp);
     }
     bool init() {
         INITCOMMONCONTROLSEX cc{sizeof(cc), ICC_BAR_CLASSES};
@@ -164,7 +214,8 @@ struct Pane {
         SendMessageW(volume, TBM_SETRANGE, FALSE, MAKELPARAM(0,100));
         SendMessageW(volume, TBM_SETPOS, TRUE, readValue(savedVolume));
         return surface && previous && play && nextFile && replay && mute && seek && volume && status &&
-               SetWindowSubclass(seek, seekBarProcedure, 1, 0);
+               SetWindowSubclass(seek, seekBarProcedure, 1, 0) &&
+               SetWindowSubclass(surface,surfaceProc,1,reinterpret_cast<DWORD_PTR>(this));
     }
     void updateContrast() {
         HIGHCONTRASTW settings{sizeof(settings)};
@@ -263,6 +314,14 @@ struct Pane {
     void clockLayout(bool visible) {
         if (showClock != visible) { showClock = visible; layout(); }
     }
+    bool hostHasMouseCapture() const {
+        // The file display may run on a different GUI thread from the plugin.
+        HWND root = GetAncestor(wnd,GA_ROOT);
+        GUITHREADINFO info{sizeof(info)};
+        if (!GetGUIThreadInfo(GetWindowThreadProcessId(root,nullptr),&info)) return false;
+        HWND capture = info.hwndCapture;
+        return capture && capture != wnd && !IsChild(wnd,capture) && GetAncestor(capture,GA_ROOT) == root;
+    }
     void load(const wchar_t* file) {
         std::wstring next(file);
         stop();
@@ -278,7 +337,7 @@ struct Pane {
         SetTimer(wnd, StartTimer, 100, nullptr);
     }
     void refresh() {
-        if (!session) return;
+        if (!session || hostHasMouseCapture()) return;
         LONG state = readValue(session->state);
         if (state <= Paused && WaitForSingleObject(process,0) == WAIT_OBJECT_0) {
             state = MediaError; setValue(session->state, state);
@@ -289,7 +348,9 @@ struct Pane {
         EnableWindow(replay,(live && readValue(session->seekable)) || state == Finished);
         EnableWindow(seek,live && readValue(session->seekable));
         caption(play,state == Finished ? L"Replay" : state == Paused ? L"Play" : L"Pause");
-        if (!dragging && GetCapture() != seek) SendMessageW(seek,TBM_SETPOS,TRUE,readValue(session->position));
+        LONG position = readValue(session->position);
+        if (!dragging && GetCapture() != seek && position != SendMessageW(seek,TBM_GETPOS,0,0))
+            SendMessageW(seek,TBM_SETPOS,TRUE,position);
         if (live) {
             wchar_t buf[80];
             LONG now = readValue(session->seconds), duration = readValue(session->duration);
@@ -351,6 +412,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case DVPLUGINMSG_PREVENTAUTOSIZE: return TRUE;
     case WM_TIMER:
         if (wp == StartTimer) {
+            if (p->hostHasMouseCapture()) return 0;
             KillTimer(w,StartTimer);
             if (!p->start()) { p->stop(); caption(p->status,L"Could not start VLC helper"); }
         } else if (wp == RefreshTimer) p->refresh();
@@ -405,7 +467,7 @@ BOOL WINAPI DllMain(HINSTANCE handle, DWORD reason, LPVOID) {
 EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoFileInformation | DVPFIF_NoProperties;
-    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 3;
+    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 4;
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");

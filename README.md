@@ -5,7 +5,7 @@ An independent Windows x64 viewer plugin that plays local video and audio inside
 ## Install the beta
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download **OpusVlcViewer-0.1.0-beta.3-win-x64.zip** from the repository's Releases page and extract it.
+2. Download the **Windows x64 ZIP** from the [Beta 4 release](https://github.com/travibe/opus-vlc-viewer/releases/tag/v0.1.0-beta.4) and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
 4. In **Settings > Preferences > Viewer > Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
 5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, next file, replay from start, mute, and volume controls. Hover over a button to see its function.
@@ -15,6 +15,10 @@ Upgrading from an earlier beta? Close active previews, then copy both files into
 To switch back, uncheck **VLC Media Viewer** and select another file. To uninstall, close any active VLC previews and remove the two files you copied. If Windows reports either file is in use, save your work and exit Opus before removing it.
 
 ## What has been tested
+
+Beta 4 prioritizes file selection during video playback. It renders a pane-sized preview up to 960 × 540 pixels and waits until you release a file selection before opening the next clip. The picture follows the video track's display aspect ratio and rotation, including widescreen footage stored with non-square pixels.
+
+On one Windows PC, an Opus user reported smoother drag-selection with video playing. A generated 60 fps clip produced about 60 preview paints per second in a separate viewer-host test. Image bounds were checked at two pane widths with square-pixel, anamorphic widescreen, 4:3, and rotated portrait clips.
 
 The first beta was tested on one PC with Opus 13.25.7 and VLC 3.0.24. MP4, MKV, FLAC, and a 4K60 10-bit HEVC sample played in the viewer pane. During rapid browsing of a folder containing many media files, Opus remained responsive while the next file loaded. There can still be a short delay before the new preview appears.
 
@@ -31,12 +35,13 @@ This version supports common media files on the filesystem. Playlist playback, t
 1. ~~Play local video and audio in the viewer pane while keeping Opus responsive as you browse.~~ Beta 1
 2. ~~Click or drag the seek bar to jump to a point in a clip, even while paused.~~ Beta 2
 3. ~~Add VLC-style playback controls with Previous and Next file buttons.~~ Beta 3
-4. **Up next** — Remember volume and mute after restarting Opus.
-5. Choose whether a newly selected file plays automatically or opens paused.
-6. Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
-7. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
-8. Add playback speed controls with a one-click return to normal speed.
-9. Add fullscreen playback that returns to the same point in the viewer pane.
+4. ~~Improve file selection during playback and preserve video display proportions.~~ Beta 4
+5. **Up next** — Remember volume and mute after restarting Opus.
+6. Choose whether a newly selected file plays automatically or opens paused.
+7. Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
+8. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
+9. Add playback speed controls with a one-click return to normal speed.
+10. Add fullscreen playback that returns to the same point in the viewer pane.
 
 Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
 
