@@ -24,6 +24,7 @@ user.SendMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
 user.SendMessageW.restype = W.LPARAM
 user.GetDlgItem.argtypes = [W.HWND, C.c_int]
 user.GetDlgItem.restype = W.HWND
+user.IsWindowEnabled.argtypes = [W.HWND]
 user.DestroyWindow.argtypes = [W.HWND]
 pane = dll.DVP_CreateViewer(root.winfo_id(), C.byref(W.RECT(0, 0, 680, 400)), 4)
 assert pane, "SDK viewer window creation failed"
@@ -81,13 +82,64 @@ def slide(control, value):
     send(slider, 0x405, 1, value)  # TBM_SETPOS
     send(pane, 0x114, 8, slider)  # TB_ENDTRACK
 
+def check_toolbar_width(width):
+    user.MoveWindow.argtypes = [W.HWND, C.c_int, C.c_int, C.c_int, C.c_int, W.BOOL]
+    user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    assert user.MoveWindow(pane, 0, 0, width, 400, True)
+    root.update()
+    def rect(window):
+        bounds = W.RECT()
+        assert user.GetWindowRect(window, C.byref(bounds))
+        return bounds
+    pane_rect = rect(pane)
+    play, mute, seek, volume, clock, replay, previous, next_file = [rect(get(i)) for i in range(101, 109)]
+    for control in (play, mute, seek, volume, clock, replay, previous, next_file):
+        assert pane_rect.left <= control.left < control.right <= pane_rect.right
+        assert pane_rect.top <= control.top < control.bottom <= pane_rect.bottom
+    assert clock.right <= seek.left and seek.bottom <= play.top
+    assert previous.right <= play.left and play.right <= next_file.left and next_file.right <= replay.left
+    assert replay.right <= mute.left and mute.right <= volume.left
+
+def check_navigation():
+    # Act as the Opus parent. A real button click must request the host's file action.
+    class Header(C.Structure):
+        _fields_ = [("sender", W.HWND), ("action", C.c_size_t), ("code", W.UINT)]
+    callback_type = C.WINFUNCTYPE(W.LPARAM, W.HWND, W.UINT, W.WPARAM, W.LPARAM, C.c_size_t, C.c_size_t)
+    controls = C.WinDLL("comctl32")
+    controls.SetWindowSubclass.argtypes = [W.HWND, callback_type, C.c_size_t, C.c_size_t]
+    controls.RemoveWindowSubclass.argtypes = [W.HWND, callback_type, C.c_size_t]
+    controls.DefSubclassProc.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
+    controls.DefSubclassProc.restype = W.LPARAM
+    received = []
+    @callback_type
+    def host(hwnd, msg, wp, lp, subclass_id, data):
+        if msg == 0x4E and lp:  # WM_NOTIFY
+            note = Header.from_address(lp)
+            if note.code == W.UINT(-2024).value:  # DVPN_BUTTONACTION
+                received.append((note.sender, wp, note.action))
+                return 0
+        return controls.DefSubclassProc(hwnd, msg, wp, lp)
+    parent = root.winfo_id()
+    assert controls.SetWindowSubclass(parent, host, 1, 0)
+    try:
+        for button in (108, 107):
+            send(get(button), 0xF5, 0, 0)  # BM_CLICK
+        assert received == [(pane, 1, 1), (pane, 0, 0)], received
+    finally:
+        controls.RemoveWindowSubclass(parent, host, 1)
+
 def seek_gesture(fraction, drag_to=None):
     bar = get(103)
     bounds = W.RECT()
     user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
     assert user.GetClientRect(bar, C.byref(bounds))
+    channel, thumb = W.RECT(), W.RECT()
+    send(bar, 0x41A, 0, C.addressof(channel))  # TBM_GETCHANNELRECT
+    send(bar, 0x419, 0, C.addressof(thumb))  # TBM_GETTHUMBRECT
+    half_thumb = (thumb.right - thumb.left) / 2
     def point(f):
-        return (bounds.bottom // 2 << 16) | round((bounds.right - 1) * f)
+        x = channel.left + half_thumb + f * (channel.right - channel.left - 2 * half_thumb)
+        return (bounds.bottom // 2 << 16) | round(x)
     send(bar, 0x201, 1, point(fraction))  # WM_LBUTTONDOWN
     if drag_to is not None:
         send(bar, 0x200, 1, point(drag_to))  # WM_MOUSEMOVE
@@ -99,9 +151,13 @@ try:
     print(f"MP4: {s.frames} displayed frames, {s.lostFrames} lost, {s.audioBuffers} played audio buffers", flush=True)
     click(101)
     wait(lambda: s.state == 2)
+    check_toolbar_width(220)
+    check_navigation()
+    print("Next and Previous buttons sent the corresponding Opus viewer actions", flush=True)
     seek_gesture(.75)
     wait(lambda: s.state == 2 and 720 <= s.position <= 780)
     print(f"Paused click at 75% landed at {s.position / 10:.1f}%", flush=True)
+    check_toolbar_width(680)
     seek_gesture(.25)
     wait(lambda: s.state == 2 and 220 <= s.position <= 280)
     print(f"Paused backward click at 25% landed at {s.position / 10:.1f}%", flush=True)
@@ -116,6 +172,19 @@ try:
     click(102)
     wait(lambda: s.mute == 1 and s.volume == 24)
     print(f"Pause/resume, seek to {s.seconds}s/{s.duration}s and mute/volume control commands passed", flush=True)
+    click(101)
+    wait(lambda: s.state == 2)
+    click(106)
+    wait(lambda: s.state == 1 and s.position < 75)
+    print("Replay from pause and toolbar geometry at 220 and 680 pixels passed", flush=True)
+    seek_gesture(.96)
+    wait(lambda: s.state == 3)
+    wait(lambda: bool(user.IsWindowEnabled(get(106))))
+    click(106)
+    session.after = time.monotonic() + .3
+    replay_mapping, restarted = session()
+    wait(lambda: restarted.state == 1 and restarted.frames > 0)
+    print("Replay after end of clip started a fresh playback session", flush=True)
     started = time.monotonic()
     for i in range(30):
         load(video if i % 2 else second)

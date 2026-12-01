@@ -1,6 +1,8 @@
 #include "shared.h"
 #include <windowsx.h>
 #include <commctrl.h>
+#include <uxtheme.h>
+#include <vssym32.h>
 #include <objbase.h>
 #include <shlwapi.h>
 #include <strsafe.h>
@@ -14,7 +16,7 @@ static const wchar_t windowClass[] = L"OpusVlcViewer01";
 static const wchar_t videoExts[] = L".mp4;.mkv;.avi;.mov;.webm;.m4v;.mpg;.mpeg;.ts;.m2ts;.wmv;.flv;.ogv;.vob;.3gp";
 static const wchar_t audioExts[] = L".mp3;.flac;.wav;.m4a;.aac;.ogg;.opus;.wma;.aiff";
 static volatile LONG savedVolume = 65, savedMute = 0;
-enum { StartTimer = 1, RefreshTimer, PlayId = 101, MuteId, SeekId, VolumeId, StatusId };
+enum { StartTimer = 1, RefreshTimer, PlayId = 101, MuteId, SeekId, VolumeId, StatusId, ReplayId, PreviousId, NextId };
 
 static int mediaType(const wchar_t* path) {
     if (!path || !*path) return -1;
@@ -28,7 +30,7 @@ static int mediaType(const wchar_t* path) {
 static void caption(HWND w, const wchar_t* text) {
     wchar_t old[160]{};
     GetWindowTextW(w, old, _countof(old));
-    if (wcscmp(old, text)) SetWindowTextW(w, text);
+    if (wcscmp(old, text)) { SetWindowTextW(w, text); InvalidateRect(w,nullptr,FALSE); }
 }
 
 static LRESULT CALLBACK seekBarProcedure(HWND bar, UINT msg, WPARAM wp, LPARAM lp,
@@ -60,7 +62,13 @@ static LRESULT CALLBACK seekBarProcedure(HWND bar, UINT msg, WPARAM wp, LPARAM l
 }
 
 struct Pane {
-    HWND wnd{}, surface{}, play{}, mute{}, seek{}, volume{}, status{};
+    HWND wnd{}, surface{}, previous{}, play{}, nextFile{}, replay{}, mute{}, seek{}, volume{}, status{}, tips{};
+    HFONT icons{};
+    UINT toolbarDpi{};
+    bool highContrast{};
+    bool showClock{};
+    wchar_t tipText[64]{};
+    ~Pane() { if (icons) DeleteObject(icons); }
     HANDLE job{}, process{}, mapping{};
     Session* session{};
     std::wstring path;
@@ -130,31 +138,130 @@ struct Pane {
     bool init() {
         INITCOMMONCONTROLSEX cc{sizeof(cc), ICC_BAR_CLASSES};
         InitCommonControlsEx(&cc);
+        updateContrast();
         surface = control(L"STATIC", L"", SS_BLACKRECT | WS_CLIPCHILDREN, 0);
-        play = control(L"BUTTON", L"Play", BS_PUSHBUTTON, PlayId);
-        mute = control(L"BUTTON", readValue(savedMute) ? L"Unmute" : L"Mute", BS_PUSHBUTTON, MuteId);
+        previous = control(L"BUTTON", L"Previous file", BS_OWNERDRAW | WS_TABSTOP, PreviousId);
+        play = control(L"BUTTON", L"Play", BS_OWNERDRAW | WS_TABSTOP, PlayId);
+        nextFile = control(L"BUTTON", L"Next file", BS_OWNERDRAW | WS_TABSTOP, NextId);
+        replay = control(L"BUTTON", L"Replay from start", BS_OWNERDRAW | WS_TABSTOP, ReplayId);
+        mute = control(L"BUTTON", readValue(savedMute) ? L"Unmute" : L"Mute", BS_OWNERDRAW | WS_TABSTOP, MuteId);
         seek = control(TRACKBAR_CLASSW, L"Seek", TBS_NOTICKS, SeekId);
         volume = control(TRACKBAR_CLASSW, L"Volume", TBS_NOTICKS, VolumeId);
         status = control(L"STATIC", L"", SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, StatusId);
+        tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+                               0,0,0,0,wnd,nullptr,module,nullptr);
+        for (HWND button : {previous, play, nextFile, replay, mute}) {
+            TOOLINFOW tool{sizeof(tool)};
+            tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+            tool.hwnd = wnd;
+            tool.uId = reinterpret_cast<UINT_PTR>(button);
+            tool.lpszText = LPSTR_TEXTCALLBACKW;
+            SendMessageW(tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        }
+        EnableWindow(play,FALSE);
+        EnableWindow(replay,FALSE);
         SendMessageW(seek, TBM_SETRANGE, FALSE, MAKELPARAM(0,1000));
         SendMessageW(volume, TBM_SETRANGE, FALSE, MAKELPARAM(0,100));
         SendMessageW(volume, TBM_SETPOS, TRUE, readValue(savedVolume));
-        return surface && play && mute && seek && volume && status &&
+        return surface && previous && play && nextFile && replay && mute && seek && volume && status &&
                SetWindowSubclass(seek, seekBarProcedure, 1, 0);
+    }
+    void updateContrast() {
+        HIGHCONTRASTW settings{sizeof(settings)};
+        highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(settings),&settings,0) &&
+                       (settings.dwFlags & HCF_HIGHCONTRASTON);
+    }
+    void drawButton(const DRAWITEMSTRUCT& item) {
+        wchar_t label[64]{};
+        GetWindowTextW(item.hwndItem, label, _countof(label));
+        const wchar_t* glyph = L"\uE72C";  // Replay
+        if (item.hwndItem == previous) glyph = L"\uE892";
+        if (item.hwndItem == nextFile) glyph = L"\uE893";
+        if (item.hwndItem == play) glyph = !wcscmp(label,L"Pause") ? L"\uE769" :
+                                           !wcscmp(label,L"Play") ? L"\uE768" : glyph;
+        if (item.hwndItem == mute) glyph = !wcscmp(label,L"Unmute") ? L"\uE74F" : L"\uE767";
+        const bool disabled = (item.itemState & ODS_DISABLED) != 0;
+        const bool pressed = (item.itemState & ODS_SELECTED) != 0;
+        RECT box = item.rcItem;
+        HTHEME theme = OpenThemeData(item.hwndItem, L"Button");
+        if (theme) {
+            DrawThemeParentBackground(item.hwndItem, item.hDC, &box);
+            DrawThemeBackground(theme, item.hDC, BP_PUSHBUTTON,
+                                disabled ? PBS_DISABLED : pressed ? PBS_PRESSED : PBS_NORMAL, &box, nullptr);
+            CloseThemeData(theme);
+        } else {
+            DrawFrameControl(item.hDC,&box,DFC_BUTTON,DFCS_BUTTONPUSH | (pressed ? DFCS_PUSHED : 0));
+        }
+        int saved = SaveDC(item.hDC);
+        SelectObject(item.hDC,icons);
+        SetBkMode(item.hDC,TRANSPARENT);
+        SetTextColor(item.hDC,GetSysColor(disabled ? COLOR_GRAYTEXT : COLOR_BTNTEXT));
+        if (pressed) OffsetRect(&box,1,1);
+        DrawTextW(item.hDC,glyph,-1,&box,DT_SINGLELINE | DT_CENTER | DT_VCENTER | DT_NOPREFIX);
+        if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
+            InflateRect(&box,-3,-3);
+            DrawFocusRect(item.hDC,&box);
+        }
+        RestoreDC(item.hDC,saved);
+    }
+    LRESULT drawSlider(const NMCUSTOMDRAW& draw) {
+        if (highContrast) return CDRF_DODEFAULT;
+        if (draw.dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+        if (draw.dwDrawStage != CDDS_ITEMPREPAINT || draw.dwItemSpec != TBCD_CHANNEL) return CDRF_DODEFAULT;
+        HWND bar = draw.hdr.hwndFrom;
+        RECT thumb{}, bounds{};
+        SendMessageW(bar,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));
+        GetClientRect(bar,&bounds);
+        const int center = (thumb.top+thumb.bottom)/2;
+        const int height = std::max(2,MulDiv(bar == volume ? 10 : 4,toolbarDpi,96));
+        const int x = draw.rc.left, end = draw.rc.right;
+        if (end <= x || IsRectEmpty(&bounds)) return CDRF_DODEFAULT;
+        const int top = center-height/2, bottom = top+height;
+        // Draw the same shape twice, clipping the second fill at the native thumb.
+        POINT shape[] = {{x,bar == volume ? bottom-2 : top},{end,top},{end,bottom},{x,bottom}};
+        int saved = SaveDC(draw.hdc);
+        SelectObject(draw.hdc,GetStockObject(NULL_PEN));
+        SelectObject(draw.hdc,GetStockObject(DC_BRUSH));
+        SetDCBrushColor(draw.hdc,GetSysColor(COLOR_3DSHADOW));
+        Polygon(draw.hdc,shape,_countof(shape));
+        if (IsWindowEnabled(bar)) {
+            IntersectClipRect(draw.hdc,x,top,(thumb.left+thumb.right)/2,bottom);
+            SetDCBrushColor(draw.hdc,bar == volume ? RGB(83,150,58) : RGB(213,106,22));
+            Polygon(draw.hdc,shape,_countof(shape));
+        }
+        RestoreDC(draw.hdc,saved);
+        return CDRF_SKIPDEFAULT;
     }
     void layout() {
         RECT r{}; GetClientRect(wnd,&r);
         int w = r.right, h = r.bottom;
-        const int row = MulDiv(26, GetDpiForWindow(wnd), 96);
-        const int y = std::max(0,h - 2*row);
-        const int button = std::min(w/4, (row*5)/2);
-        const int vol = std::min(w/3, row*4);
+        UINT dpi = GetDpiForWindow(wnd);
+        auto scale = [dpi](int pixels) { return MulDiv(pixels,dpi,96); };
+        if (!icons || toolbarDpi != dpi) {
+            HFONT next = CreateFontW(-scale(17),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+                                     OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,
+                                     DEFAULT_PITCH,L"Segoe MDL2 Assets");
+            if (next) { if (icons) DeleteObject(icons); icons = next; toolbarDpi = dpi; }
+        }
+        const int pad = std::min(w/16,scale(4));
+        const int inner = w-2*pad;
+        const int row = std::min(h/2,scale(28));
+        const int y = std::max(0,h-2*row-pad);
+        const int button = std::min((inner-2*pad)/6,scale(32));
+        const int vol = std::min(inner-5*button-2*pad,scale(92));
+        const int clock = showClock ? std::min(inner/2,scale(100)) : inner;
         MoveWindow(surface,0,0,w,y,TRUE);
-        MoveWindow(seek,0,y,w,row,TRUE);
-        MoveWindow(play,0,y+row,button,row,TRUE);
-        MoveWindow(status,button+2,y+row,std::max(0,w-2*button-vol-2),row,TRUE);
-        MoveWindow(mute,w-button-vol,y+row,button,row,TRUE);
-        MoveWindow(volume,w-vol,y+row,vol,row,TRUE);
+        MoveWindow(status,pad,y,clock,row,TRUE);
+        MoveWindow(seek,pad+clock,y,std::max(0,inner-clock),row,TRUE);
+        MoveWindow(previous,pad,y+row,button,row,TRUE);
+        MoveWindow(play,pad+button,y+row,button,row,TRUE);
+        MoveWindow(nextFile,pad+2*button,y+row,button,row,TRUE);
+        MoveWindow(replay,2*pad+3*button,y+row,button,row,TRUE);
+        MoveWindow(mute,w-pad-button-vol,y+row,button,row,TRUE);
+        MoveWindow(volume,w-pad-vol,y+row,vol,row,TRUE);
+    }
+    void clockLayout(bool visible) {
+        if (showClock != visible) { showClock = visible; layout(); }
     }
     void load(const wchar_t* file) {
         std::wstring next(file);
@@ -163,8 +270,10 @@ struct Pane {
         SendMessageW(seek, TBM_SETPOS, TRUE, 0);
         caption(status,L"Opening...");
         caption(play,L"Pause");
+        clockLayout(false);
         EnableWindow(seek,FALSE);
         EnableWindow(play,FALSE);
+        EnableWindow(replay,FALSE);
         registerLock(path.c_str());
         SetTimer(wnd, StartTimer, 100, nullptr);
     }
@@ -175,7 +284,9 @@ struct Pane {
             state = MediaError; setValue(session->state, state);
         }
         bool live = state == Playing || state == Paused;
+        clockLayout(live);
         EnableWindow(play,live || state == Finished);
+        EnableWindow(replay,(live && readValue(session->seekable)) || state == Finished);
         EnableWindow(seek,live && readValue(session->seekable));
         caption(play,state == Finished ? L"Replay" : state == Paused ? L"Play" : L"Pause");
         if (!dragging && GetCapture() != seek) SendMessageW(seek,TBM_SETPOS,TRUE,readValue(session->position));
@@ -202,7 +313,27 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (!p) return DefWindowProcW(w,msg,wp,lp);
     switch (msg) {
     case WM_CREATE: return p->init() ? 0 : -1;
-    case WM_SIZE: case DVPLUGINMSG_RESIZE: p->layout(); return 0;
+    case WM_SETTINGCHANGE:
+        p->updateContrast();
+        RedrawWindow(w,nullptr,nullptr,RDW_INVALIDATE | RDW_ALLCHILDREN);
+        break;
+    case WM_SIZE: case WM_DPICHANGED_AFTERPARENT: case DVPLUGINMSG_RESIZE: p->layout(); return 0;
+    case WM_DRAWITEM:
+        if (wp == PreviousId || wp == PlayId || wp == NextId || wp == ReplayId || wp == MuteId) {
+            p->drawButton(*reinterpret_cast<DRAWITEMSTRUCT*>(lp)); return TRUE;
+        }
+        break;
+    case WM_NOTIFY: {
+        auto note = reinterpret_cast<NMHDR*>(lp);
+        if (note && note->hwndFrom == p->tips && note->code == TTN_GETDISPINFOW) {
+            GetWindowTextW(reinterpret_cast<HWND>(note->idFrom),p->tipText,_countof(p->tipText));
+            reinterpret_cast<NMTTDISPINFOW*>(lp)->lpszText = p->tipText;
+            return 0;
+        }
+        if (note && note->code == NM_CUSTOMDRAW && (note->hwndFrom == p->seek || note->hwndFrom == p->volume))
+            return p->drawSlider(*reinterpret_cast<NMCUSTOMDRAW*>(lp));
+        break;
+    }
     case DVPLUGINMSG_LOADW:
         if (!lp || mediaType(reinterpret_cast<LPCWSTR>(lp)) < 0) return FALSE;
         p->load(reinterpret_cast<LPCWSTR>(lp)); return TRUE;
@@ -215,6 +346,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return FALSE;
     case DVPLUGINMSG_CLEAR: case DVPLUGINMSG_CLEARFORDELETE:
         p->stop(msg == DVPLUGINMSG_CLEARFORDELETE); p->path.clear();
+        p->clockLayout(false); EnableWindow(p->replay,FALSE);
         caption(p->status,L""); EnableWindow(p->play,FALSE); EnableWindow(p->seek,FALSE); return TRUE;
     case DVPLUGINMSG_PREVENTAUTOSIZE: return TRUE;
     case WM_TIMER:
@@ -224,9 +356,22 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (wp == RefreshTimer) p->refresh();
         return 0;
     case WM_COMMAND:
+        if (HIWORD(wp) == BN_CLICKED && (LOWORD(wp) == PreviousId || LOWORD(wp) == NextId)) {
+            UINT_PTR action = LOWORD(wp) == PreviousId ? DVIEWERACTION_PREV : DVIEWERACTION_NEXT;
+            NMHDR note{w,action,DVPN_BUTTONACTION};
+            // Opus owns the file order and may destroy this pane during navigation.
+            SendMessageW(GetParent(w),WM_NOTIFY,action,reinterpret_cast<LPARAM>(&note));
+            return 0;
+        }
         if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == PlayId && p->session) {
             if (readValue(p->session->state) == Finished) p->load(p->path.c_str());
             else setValue(p->session->pause, !readValue(p->session->pause));
+        } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == ReplayId && p->session) {
+            if (readValue(p->session->state) == Finished) p->load(p->path.c_str());
+            else if (readValue(p->session->seekable)) {
+                setValue(p->session->seekTo,0);
+                setValue(p->session->pause,0);
+            }
         } else if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == MuteId) {
             LONG mute = !readValue(savedMute);
             setValue(savedMute,mute);
@@ -260,7 +405,7 @@ BOOL WINAPI DllMain(HINSTANCE handle, DWORD reason, LPVOID) {
 EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoFileInformation | DVPFIF_NoProperties;
-    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 2;
+    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 3;
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");

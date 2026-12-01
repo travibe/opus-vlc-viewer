@@ -5,12 +5,12 @@ An independent Windows x64 viewer plugin that plays local video and audio inside
 ## Install the beta
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download **OpusVlcViewer-0.1.0-beta.2-win-x64.zip** from the repository's Releases page and extract it.
+2. Download **OpusVlcViewer-0.1.0-beta.3-win-x64.zip** from the repository's Releases page and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
-4. In **Settings â†’ Preferences â†’ Viewer â†’ Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
-5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower slider controls volume.
+4. In **Settings > Preferences > Viewer > Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
+5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, next file, replay from start, mute, and volume controls. Hover over a button to see its function.
 
-Upgrading from Beta 1? Close active previews, then copy both files into the same Viewers folder, replacing the older copies. If Windows says a file is in use, save your work and fully exit Opus before copying. Reopen Opus and select a clip.
+Upgrading from an earlier beta? Close active previews, then copy both files into the same Viewers folder, replacing the older copies. If Windows says a file is in use, save your work and fully exit Opus before copying. Reopen Opus and select a clip.
 
 To switch back, uncheck **VLC Media Viewer** and select another file. To uninstall, close any active VLC previews and remove the two files you copied. If Windows reports either file is in use, save your work and exit Opus before removing it.
 
@@ -20,14 +20,18 @@ The first beta was tested on one PC with Opus 13.25.7 and VLC 3.0.24. MP4, MKV, 
 
 Beta 2 was checked in the Opus viewer pane for forward and backward clicks while paused. A separate playback test covered dragging, seeking during playback, and rapid file switching.
 
+The Beta 3 toolbar was tested with VLC 3.0.24 in a Windows SDK viewer host at pane widths of 220 and 680 pixels. Checks covered replay from pause and end of file, seeking while paused or playing, volume and mute, and 30 rapid file selections.
+
+On one PC running Directory Opus 13.25.7, the installed Beta 3 viewer opened an MP3 and displayed Previous file, Play/Pause, Next file, Replay, and Mute.
+
 This version supports common media files on the filesystem. Playlist playback, track selection, and subtitle controls are outside its scope. The binaries are unsigned. This community project was built with OpenAI Codex and tested by an Opus user. It is independent of GPSoftware and VideoLAN.
 
 ## Roadmap
 
 1. ~~Play local video and audio in the viewer pane while keeping Opus responsive as you browse.~~ Beta 1
 2. ~~Click or drag the seek bar to jump to a point in a clip, even while paused.~~ Beta 2
-3. **Up next for Beta 3 — VLC-style playback controls.** Put the seek bar and time display above a compact row with play/pause, replay, a speaker button, and volume. Keep the controls usable in a narrow Opus pane and preserve click-to-seek while paused.
-4. Remember volume and mute after restarting Opus.
+3. ~~Add VLC-style playback controls with Previous and Next file buttons.~~ Beta 3
+4. **Up next** — Remember volume and mute after restarting Opus.
 5. Choose whether a newly selected file plays automatically or opens paused.
 6. Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
 7. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
