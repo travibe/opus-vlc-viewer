@@ -5,16 +5,20 @@ An independent Windows x64 viewer plugin that plays local video and audio inside
 ## Install the beta
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download **OpusVlcViewer-0.1.0-beta.1-win-x64.zip** from the repository's Releases page and extract it.
+2. Download **OpusVlcViewer-0.1.0-beta.2-win-x64.zip** from the repository's Releases page and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
-4. In **Settings → Preferences → Viewer → Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
-5. Open the viewer pane and select a local media file. Drag the top slider to seek or use the lower slider for volume.
+4. In **Settings â†’ Preferences â†’ Viewer â†’ Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
+5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower slider controls volume.
+
+Upgrading from Beta 1? Close active previews, then copy both files into the same Viewers folder, replacing the older copies. If Windows says a file is in use, save your work and fully exit Opus before copying. Reopen Opus and select a clip.
 
 To switch back, uncheck **VLC Media Viewer** and select another file. To uninstall, close any active VLC previews and remove the two files you copied. If Windows reports either file is in use, save your work and exit Opus before removing it.
 
 ## What has been tested
 
 The first beta was tested on one PC with Opus 13.25.7 and VLC 3.0.24. MP4, MKV, FLAC, and a 4K60 10-bit HEVC sample played in the viewer pane. During rapid browsing of a folder containing many media files, Opus remained responsive while the next file loaded. There can still be a short delay before the new preview appears.
+
+Beta 2 was checked in the Opus viewer pane for forward and backward clicks while paused. A separate playback test covered dragging, seeking during playback, and rapid file switching.
 
 This version supports common media files on the filesystem. Playlist playback, track selection, and subtitle controls are outside its scope. The binaries are unsigned. This community project was built with OpenAI Codex and tested by an Opus user. It is independent of GPSoftware and VideoLAN.
 

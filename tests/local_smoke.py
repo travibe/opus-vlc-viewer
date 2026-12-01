@@ -81,15 +81,37 @@ def slide(control, value):
     send(slider, 0x405, 1, value)  # TBM_SETPOS
     send(pane, 0x114, 8, slider)  # TB_ENDTRACK
 
+def seek_gesture(fraction, drag_to=None):
+    bar = get(103)
+    bounds = W.RECT()
+    user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    assert user.GetClientRect(bar, C.byref(bounds))
+    def point(f):
+        return (bounds.bottom // 2 << 16) | round((bounds.right - 1) * f)
+    send(bar, 0x201, 1, point(fraction))  # WM_LBUTTONDOWN
+    if drag_to is not None:
+        send(bar, 0x200, 1, point(drag_to))  # WM_MOUSEMOVE
+    send(bar, 0x202, 0, point(fraction if drag_to is None else drag_to))
+
 try:
     mapping, s = start(video)
     wait(lambda: s.frames >= 10 and s.audioBuffers > 0)
     print(f"MP4: {s.frames} displayed frames, {s.lostFrames} lost, {s.audioBuffers} played audio buffers", flush=True)
     click(101)
     wait(lambda: s.state == 2)
-    slide(103, 610)
+    seek_gesture(.75)
+    wait(lambda: s.state == 2 and 720 <= s.position <= 780)
+    print(f"Paused click at 75% landed at {s.position / 10:.1f}%", flush=True)
+    seek_gesture(.25)
+    wait(lambda: s.state == 2 and 220 <= s.position <= 280)
+    print(f"Paused backward click at 25% landed at {s.position / 10:.1f}%", flush=True)
     click(101)
-    wait(lambda: s.state == 1 and s.position >= 560)
+    wait(lambda: s.state == 1)
+    seek_gesture(.40, .61)
+    wait(lambda: s.state == 1 and 580 <= s.position <= 650)
+    seek_gesture(.10)
+    wait(lambda: s.state == 1 and 75 <= s.position <= 140)
+    print(f"Playing drag to 61% and backward click to 10% passed", flush=True)
     slide(104, 24)
     click(102)
     wait(lambda: s.mute == 1 and s.volume == 24)

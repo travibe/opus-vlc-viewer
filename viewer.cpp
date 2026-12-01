@@ -30,6 +30,35 @@ static void caption(HWND w, const wchar_t* text) {
     GetWindowTextW(w, old, _countof(old));
     if (wcscmp(old, text)) SetWindowTextW(w, text);
 }
+
+static LRESULT CALLBACK seekBarProcedure(HWND bar, UINT msg, WPARAM wp, LPARAM lp,
+                                         UINT_PTR subclassId, DWORD_PTR) {
+    if (msg == WM_NCDESTROY) RemoveWindowSubclass(bar, seekBarProcedure, subclassId);
+    if (msg == WM_LBUTTONDOWN) {
+        RECT thumb{};
+        SendMessageW(bar, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+        const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
+        if (!PtInRect(&thumb, point)) {
+            // The thumb's center stops half a thumb short of each channel edge.
+            RECT channel{};
+            SendMessageW(bar, TBM_GETCHANNELRECT, 0, reinterpret_cast<LPARAM>(&channel));
+            const LONG width = thumb.right - thumb.left;
+            const LONG minimum = static_cast<LONG>(SendMessageW(bar, TBM_GETRANGEMIN, 0, 0));
+            const LONG maximum = static_cast<LONG>(SendMessageW(bar, TBM_GETRANGEMAX, 0, 0));
+            const LONG left = channel.left + width / 2;
+            const LONG right = channel.right - (width + 1) / 2;
+            if (right <= left) return 0;
+            const LONG x = std::clamp(point.x, left, right);
+            const LONG position = minimum + MulDiv(x - left, maximum - minimum, right - left);
+            SendMessageW(bar, TBM_SETPOS, TRUE, position);
+            SendMessageW(GetParent(bar), WM_HSCROLL, TB_THUMBPOSITION, reinterpret_cast<LPARAM>(bar));
+            // Start a native thumb drag here so click-and-drag works in one gesture.
+            lp = MAKELPARAM(x, (thumb.top + thumb.bottom) / 2);
+        }
+    }
+    return DefSubclassProc(bar, msg, wp, lp);
+}
+
 struct Pane {
     HWND wnd{}, surface{}, play{}, mute{}, seek{}, volume{}, status{};
     HANDLE job{}, process{}, mapping{};
@@ -110,7 +139,8 @@ struct Pane {
         SendMessageW(seek, TBM_SETRANGE, FALSE, MAKELPARAM(0,1000));
         SendMessageW(volume, TBM_SETRANGE, FALSE, MAKELPARAM(0,100));
         SendMessageW(volume, TBM_SETPOS, TRUE, readValue(savedVolume));
-        return surface && play && mute && seek && volume && status;
+        return surface && play && mute && seek && volume && status &&
+               SetWindowSubclass(seek, seekBarProcedure, 1, 0);
     }
     void layout() {
         RECT r{}; GetClientRect(wnd,&r);
@@ -148,7 +178,7 @@ struct Pane {
         EnableWindow(play,live || state == Finished);
         EnableWindow(seek,live && readValue(session->seekable));
         caption(play,state == Finished ? L"Replay" : state == Paused ? L"Play" : L"Pause");
-        if (!dragging) SendMessageW(seek,TBM_SETPOS,TRUE,readValue(session->position));
+        if (!dragging && GetCapture() != seek) SendMessageW(seek,TBM_SETPOS,TRUE,readValue(session->position));
         if (live) {
             wchar_t buf[80];
             LONG now = readValue(session->seconds), duration = readValue(session->duration);
@@ -230,7 +260,7 @@ BOOL WINAPI DllMain(HINSTANCE handle, DWORD reason, LPVOID) {
 EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoFileInformation | DVPFIF_NoProperties;
-    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 0;
+    info->dwVersionHigh = MAKELONG(1,0); info->dwVersionLow = 2;
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
