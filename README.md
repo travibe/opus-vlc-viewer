@@ -7,7 +7,7 @@ An independent Windows x64 viewer plugin that plays local video and audio inside
 ## Install the beta
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download the [Beta 4 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/raw/refs/heads/main/downloads/OpusVlcViewer-0.1.0-beta.4-win-x64.zip) and extract it.
+2. Download the [Beta 4 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v0.1.0-beta.4/OpusVlcViewer-0.1.0-beta.4-win-x64.zip) and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
 4. In **Settings > Preferences > Viewer > Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
 5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, next file, replay from start, mute, and volume controls. Hover over a button to see its function.
