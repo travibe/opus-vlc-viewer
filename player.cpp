@@ -17,7 +17,7 @@
 #define VLC_FUNCTIONS(X) \
     X(new) X(release) X(get_version) X(media_new_path) X(media_add_option) X(media_release) X(media_get_stats) \
     X(media_player_new_from_media) X(media_player_release) X(media_player_set_hwnd) \
-    X(media_player_play) X(media_player_stop) X(media_player_get_state) \
+    X(media_player_set_rate) X(media_player_get_rate) X(media_player_play) X(media_player_stop) X(media_player_get_state) \
     X(media_player_set_pause) X(media_player_get_time) X(media_player_set_time) X(media_player_get_length) \
     X(media_player_get_position) X(media_player_set_position) X(media_player_is_seekable) \
     X(audio_set_volume) X(audio_set_mute) X(video_set_mouse_input) X(video_set_key_input) \
@@ -154,11 +154,13 @@ static void nextFolderFile(Session& s) {
     if (complete && !first.empty())
         StringCchCopyW(s.nextPath,_countof(s.nextPath),(folder + (next.empty() ? first : next)).c_str());
 }
-static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
+static void play(Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate) {
     Vlc vlc;
     if (!vlc.load()) { setValue(s.state, RuntimeError); return; }
-    const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact", "--no-metadata-network-access"};
-    auto instance = vlc.fn_new(static_cast<int>(std::size(options)), options);
+    const bool spectrum = frames && mediaKind(s.path) == MediaKind::Audio;
+    const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact", "--no-metadata-network-access",
+                             "--audio-visual=visual"};
+    auto instance = vlc.fn_new(static_cast<int>(std::size(options)) - (spectrum ? 0 : 1), options);
     if (!instance) { setValue(s.state, RuntimeError); return; }
     int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.path, -1, nullptr, 0, nullptr, nullptr);
     std::string path(bytes, '\0');
@@ -168,13 +170,14 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
     auto player = media ? vlc.fn_media_player_new_from_media(media) : nullptr;
     VideoTarget target{reinterpret_cast<HWND>(s.surface),frames};
     if (player) {
+        if (spectrum) setValue(frames->displayAspectMillionths,-1);
         if (frames) {
             vlc.fn_video_set_callbacks(player,lockFrame,nullptr,displayFrame,&target);
             vlc.fn_video_set_format_callbacks(player,setupFrames,cleanupFrames);
         } else vlc.fn_media_player_set_hwnd(player,target.surface);
         vlc.fn_video_set_mouse_input(player, 0);
         vlc.fn_video_set_key_input(player, 0);
-        int volume = -1, mute = -1, pause = 0;
+        int volume = -1, mute = -1, pause = 0, appliedRate = 100;
         ULONGLONG nextAspectCheck=0;
         SeekClock timeline;
         // Apply the saved levels before the first audio samples arrive.
@@ -184,12 +187,16 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
             for (;;) {
                 const auto state = vlc.fn_media_player_get_state(player);
                 if (state == libvlc_Error || state == libvlc_Ended || state == libvlc_Stopped) {
-                    if (state == libvlc_Ended && supportsRepeat && readValue(s.repeatMode) == RepeatFolder) nextFolderFile(s);
-                    setValue(s.state, state == libvlc_Ended ? Finished : MediaError);
+                    // Some unreadable inputs end immediately without raising a VLC error.
+                    // Do not repeatedly reopen them when a repeat mode is selected.
+                    const bool completed = state == libvlc_Ended && (vlc.fn_media_player_get_length(player) > 0 ||
+                        vlc.fn_media_player_get_time(player) > 0 || readValue(s.frames) || readValue(s.audioBuffers));
+                    if (completed && supportsRepeat && readValue(s.repeatMode) == RepeatFolder) nextFolderFile(s);
+                    setValue(s.state, completed ? Finished : MediaError);
                     break;
                 }
                 if (state == libvlc_Playing || state == libvlc_Paused) {
-                    if (frames && GetTickCount64() >= nextAspectCheck) {
+                    if (frames && !spectrum && GetTickCount64() >= nextAspectCheck) {
                         LONG aspect=trackDisplayAspect(vlc,media,player);
                         if (readValue(frames->displayAspectMillionths) != aspect) {
                             setValue(frames->displayAspectMillionths,aspect);
@@ -201,13 +208,23 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
                     const int nextVolume = readValue(s.volume), nextMute = readValue(s.mute);
                     if (nextVolume != volume && vlc.fn_audio_set_volume(player, nextVolume) == 0) volume = nextVolume;
                     if (nextMute != mute) { vlc.fn_audio_set_mute(player, nextMute); mute = nextMute; }
+                    if (supportsRate) {
+                        LONG requested = readValue(s.ratePercent);
+                        if (requested != appliedRate) {
+                            if (vlc.fn_media_player_set_rate(player,requested / 100.f) == 0)
+                                appliedRate = static_cast<int>(vlc.fn_media_player_get_rate(player)*100.f + .5f);
+                            // Preserve a later click if it arrived while VLC was applying this one.
+                            InterlockedCompareExchange(&s.ratePercent,appliedRate,requested);
+                        }
+                        setValue(s.appliedRate,appliedRate);
+                    }
                     const int nextPause = readValue(s.pause);
                     if (pause != nextPause) { vlc.fn_media_player_set_pause(player, nextPause); pause = nextPause; }
                     LONG seek = InterlockedExchange(&s.seekTo, -1);
                     LONG seconds = InterlockedExchange(&s.wheelSeconds,0);
                     const auto length = vlc.fn_media_player_get_length(player);
                     const auto now = GetTickCount64();
-                    auto shown = timeline.sample(vlc.fn_media_player_get_time(player), now);
+                    auto shown = timeline.sample(vlc.fn_media_player_get_time(player), now, appliedRate);
                     if (seek >= 0) {
                         seek = std::clamp(seek, 0L, 1000L);
                         vlc.fn_media_player_set_position(player, seek / 1000.f);
@@ -249,18 +266,19 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     int argc{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
-    HANDLE mapping = argc == 2 ? OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, args[1]) : nullptr;
-    std::wstring frameName = argc == 2 ? std::wstring(args[1])+L"-frames" : L"";
+    const bool supportsRate = argc == 3 && !wcscmp(args[2],L"rate-v1");
+    HANDLE mapping = (argc == 2 || supportsRate) ? OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, args[1]) : nullptr;
+    std::wstring frameName = mapping ? std::wstring(args[1])+L"-frames" : L"";
     LocalFree(args);
     if (!mapping) return 2;
-    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Session)));
+    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, supportsRate ? sizeof(Session) : offsetof(Session,ratePercent)));
     const bool supportsRepeat = s != nullptr;
     // Opus may keep the previous plugin DLL loaded until its open preview is closed.
-    if (!s) s = static_cast<Session*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,offsetof(Session,repeatMode)));
+    if (!s && !supportsRate) s = static_cast<Session*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,offsetof(Session,repeatMode)));
     if (!s) { CloseHandle(mapping); return 3; }
     HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ,FALSE,frameName.c_str());
     auto frames = fm ? static_cast<PreviewFrames*>(MapViewOfFile(fm,FILE_MAP_ALL_ACCESS,0,0,sizeof(PreviewFrames))) : nullptr;
-    play(*s,frames,supportsRepeat);
+    play(*s,frames,supportsRepeat,supportsRate);
     if (frames) UnmapViewOfFile(frames);
     if (fm) CloseHandle(fm);
     UnmapViewOfFile(s);

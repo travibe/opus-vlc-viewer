@@ -2,6 +2,9 @@
 import ctypes as C
 from ctypes import wintypes as W
 import mmap
+import math
+import struct
+import wave
 import os
 from pathlib import Path
 import re
@@ -23,7 +26,8 @@ root.title("VLC viewer local playback test")
 root.geometry("680x400")
 root.update()
 user = C.WinDLL("user32", use_last_error=True)
-dll = C.WinDLL(str(ROOT / "dist" / "OpusVlcViewer.dll"))
+binary_dir = Path(os.environ.get("OPUS_VLC_TEST_BIN", ROOT / "dist"))
+dll = C.WinDLL(str(binary_dir / "OpusVlcViewer.dll"))
 dll.DVP_CreateViewer.argtypes = [W.HWND, C.POINTER(W.RECT), W.DWORD]
 dll.DVP_CreateViewer.restype = W.HWND
 user.SendMessageW.argtypes = [W.HWND, W.UINT, W.WPARAM, W.LPARAM]
@@ -40,7 +44,8 @@ base = 0x8000 + 0xf00
 class Session(C.Structure):
     _fields_ = [("surface", C.c_uint64), ("path", C.c_wchar * 32768)] + [
         (s, W.LONG) for s in "state position seconds duration seekTo pause volume mute frames lostFrames audioBuffers seekable".split()
-    ]
+    ] + [(s, W.LONG) for s in ("wheelSeconds", "repeatMode")] + [
+        ("nextPath", C.c_wchar * 32768), ("ratePercent", W.LONG), ("appliedRate", W.LONG)]
 
 def wait(check, limit=8):
     end = time.monotonic() + limit
@@ -100,12 +105,14 @@ def check_toolbar_width(width):
     pane_rect = rect(pane)
     play, mute, seek, volume, clock, replay, previous, next_file = [rect(get(i)) for i in range(101, 109)]
     stop = rect(get(110))
-    for control in (play, stop, mute, seek, volume, clock, replay, previous, next_file):
+    speed, full = rect(get(112)), rect(get(113))
+    for control in (play, stop, mute, seek, volume, clock, replay, previous, next_file, speed, full):
         assert pane_rect.left <= control.left < control.right <= pane_rect.right
         assert pane_rect.top <= control.top < control.bottom <= pane_rect.bottom
     assert clock.right <= seek.left and seek.bottom <= play.top
     assert previous.right <= play.left and play.right <= stop.left and stop.right <= next_file.left and next_file.right <= replay.left
-    assert replay.right <= mute.left and mute.right <= volume.left
+    assert replay.right <= full.left and full.right <= mute.left and mute.right <= volume.left
+    assert seek.right <= speed.left
 
 def text_of(control):
     label = C.create_unicode_buffer(256)
@@ -188,6 +195,149 @@ def seek_gesture(fraction, drag_to=None):
         send(bar, 0x200, 1, point(drag_to))  # WM_MOUSEMOVE
     send(bar, 0x202, 0, point(fraction if drag_to is None else drag_to))
 
+def picture_click(s):
+    point = (16 << 16) | 16
+    send(s.surface, 0x201, 1, point)
+    send(s.surface, 0x202, 0, point)
+
+def check_spectrum():
+    # Render the actual viewer into a memory bitmap, even when its window is covered.
+    gdi = C.WinDLL("gdi32")
+    for fn, args, result in (
+        (user.GetDC, [W.HWND], W.HDC), (user.ReleaseDC, [W.HWND, W.HDC], C.c_int),
+        (gdi.CreateCompatibleDC, [W.HDC], W.HDC),
+        (gdi.CreateCompatibleBitmap, [W.HDC, C.c_int, C.c_int], W.HANDLE),
+        (gdi.SelectObject, [W.HDC, W.HANDLE], W.HANDLE),
+        (gdi.GetPixel, [W.HDC, C.c_int, C.c_int], W.DWORD),
+        (gdi.DeleteObject, [W.HANDLE], W.BOOL), (gdi.DeleteDC, [W.HDC], W.BOOL)):
+        fn.argtypes, fn.restype = args, result
+    def sample(surface):
+        size = W.RECT()
+        assert user.GetClientRect(surface, C.byref(size))
+        dc = user.GetDC(surface)
+        mem = gdi.CreateCompatibleDC(dc)
+        bitmap = gdi.CreateCompatibleBitmap(dc, size.right, size.bottom)
+        old = gdi.SelectObject(mem, bitmap)
+        try:
+            send(surface, 0x318, mem, 4)  # WM_PRINTCLIENT, PRF_CLIENT
+            count = weighted = 0
+            for x in range(0, size.right, 2):
+                for y in range(0, size.bottom, 4):
+                    rgb = gdi.GetPixel(mem, x, y)
+                    if max(rgb & 255, rgb >> 8 & 255, rgb >> 16 & 255) > 50:
+                        count += 1
+                        weighted += x
+            return count, weighted/max(count, 1)
+        finally:
+            gdi.SelectObject(mem, old)
+            gdi.DeleteObject(bitmap)
+            gdi.DeleteDC(mem)
+            user.ReleaseDC(surface, dc)
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "spectrum.wav"
+        with wave.open(str(path), "wb") as wav:
+            wav.setparams((1, 2, 44100, 0, "NONE", ""))
+            for hz in (180, 2300, 0):
+                tone = b"".join(struct.pack("<h", round(24000*math.sin(2*math.pi*hz*i/44100))) for i in range(44100))
+                wav.writeframes(tone*4)
+        mapping, s = start(path)
+        picture_click(s)
+        wait(lambda: s.state == 2)
+        picture_click(s)
+        wait(lambda: s.state == 1)
+        readings = []
+        for second in (2, 6, 10):
+            wait(lambda: s.seconds >= second)
+            readings.append(sample(s.surface))
+        low, high, quiet = readings
+        assert low[0] and high[0] and high[1] > low[1]+15 and quiet[0] < high[0]*0.5, readings
+        assert s.audioBuffers > 0
+        send(pane, 0x111, 110, 0)
+        wait(lambda: not helper_names())
+    print("Audio surface click paused and resumed; painted bars moved from bass to treble and fell in silence", flush=True)
+
+def check_rc_controls(s):
+    # Exercise native controls on a live VLC session, including focus outside the pane.
+    speed, fullscreen_button, clock, seek = [get(i) for i in (112, 113, 105, 103)]
+    user.SetFocus.argtypes = [W.HWND]
+    user.GetParent.argtypes = [W.HWND]
+    user.GetParent.restype = W.HWND
+    user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    user.FindWindowExW.argtypes = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR]
+    user.FindWindowExW.restype = W.HWND
+    assert speed and fullscreen_button and s.state == 2
+    user.SetFocus(root.winfo_id())
+    send(pane, 0x100, ord("M"), 0)
+    assert not s.mute
+    user.SetFocus(s.surface)
+    def key(vk):
+        send(s.surface, 0x100, vk, 0)
+        send(s.surface, 0x101, vk, 1 << 30)
+    key(ord("M"))
+    assert s.mute
+    key(ord("M"))
+    initial_seconds = s.seconds
+    key(0x27)
+    wait(lambda: s.seconds == initial_seconds + 5)
+    key(0x25)
+    wait(lambda: s.seconds == initial_seconds)
+    seek_gesture(.25)
+    wait(lambda: 240 <= s.position <= 260)
+    paused_pos = s.position
+    send(clock, 0x201, 1, 0)
+    send(clock, 0x202, 0, 0)
+    wait(lambda: text_of(clock).startswith("-"))
+    send(pane, 0x111, 105, clock)
+    wait(lambda: not text_of(clock).startswith("-"))
+    channel = W.RECT()
+    send(seek, 0x41a, 0, C.addressof(channel))
+    send(seek, 0x200, 0, (12 << 16) | ((channel.right + channel.left) // 2))
+    tip = user.FindWindowExW(None, None, "tooltips_class32", None)
+    # Top-level tooltip owners may resolve to the host's root on Windows.
+    expected = f"{s.duration//2//60}:{s.duration//2%60:02}"
+    user.IsWindowVisible.argtypes = [W.HWND]
+    while tip and not (user.IsWindowVisible(tip) and text_of(tip) == expected):
+        tip = user.FindWindowExW(None, tip, "tooltips_class32", None)
+    assert tip, f"seek hover did not show {expected}"
+    send(seek, 0x2a3, 0, 0)
+    assert not user.IsWindowVisible(tip) and s.position == paused_pos
+    for i, rate in enumerate((50, 75, 100, 125, 150, 200)):
+        send(pane, 0x111, 114+i, 0)
+        wait(lambda: s.appliedRate == rate)
+    send(fullscreen_button, 0xf5, 0, 0)
+    full = user.GetParent(s.surface)
+    assert full != pane and full == user.GetParent(fullscreen_button)
+    rect = W.RECT()
+    assert user.GetWindowRect(full, C.byref(rect))
+    class Monitor(C.Structure):
+        _fields_ = [("size", W.DWORD), ("bounds", W.RECT), ("work", W.RECT), ("flags", W.DWORD)]
+    user.MonitorFromWindow.argtypes = [W.HWND, W.DWORD]
+    user.MonitorFromWindow.restype = W.HANDLE
+    mon = Monitor()
+    mon.size = C.sizeof(mon)
+    assert user.GetMonitorInfoW(W.HANDLE(user.MonitorFromWindow(pane, 2)), C.byref(mon))
+    assert bytes(mon.bounds) == bytes(rect)
+    assert abs(s.position-paused_pos) <= 5 and s.state == 2, (s.position, paused_pos, s.state)
+    key(0x1b)
+    assert user.GetParent(s.surface) == pane and abs(s.position-paused_pos) <= 5
+    key(0x20)
+    wait(lambda: s.state == 1)
+    key(ord("F"))
+    assert user.GetParent(s.surface) != pane
+    # Let VLC resync after the paused seek before measuring its steady playback rate.
+    wait(lambda: s.position > paused_pos+100)
+    initial, started = s.position, time.monotonic()
+    wait(lambda: time.monotonic() >= started+2)
+    measured = (s.position-initial)*s.duration/(1000*(time.monotonic()-started))
+    assert 1.55 < measured < 2.45, f"2x playback measured {measured:.2f}x"
+    send(fullscreen_button, 0xf5, 0, 0)
+    assert user.GetParent(s.surface) == pane and s.state == 1
+    send(speed, 0xf5, 0, 0)
+    wait(lambda: s.appliedRate == 100)
+    key(0x20)
+    wait(lambda: s.state == 2)
+    print("Focus-scoped keys, hover time, elapsed/remaining, six rates, 2x clock and same-session fullscreen passed", flush=True)
+
 def check_wheel(s):
     assert send(pane, base + 7, 0, 0) & (1 << 10)
     point = W.POINT(10, 10)
@@ -232,9 +382,16 @@ try:
         assert s2.seconds == 0
         click(101)
         wait(lambda: s2.state == 1 and s2.seconds >= 1)
-        print("Fresh host restored volume, mute and paused-start mode for video and audio", flush=True)
+        click(113)
+        assert user.GetParent(s2.surface) != pane
+        print("Fresh host restored playback preferences; closing pane during fullscreen audio", flush=True)
         sys.exit(0)
+    check_spectrum()
     mapping, s = start(video)
+    picture_click(s)
+    wait(lambda: s.state == 2)
+    picture_click(s)
+    wait(lambda: s.state == 1)
     wait(lambda: s.frames >= 10 and s.audioBuffers > 0)
     # A sibling capturing the mouse represents the host file list, outside the viewer.
     file_list = tk.Frame(root)
@@ -266,6 +423,7 @@ try:
     click(101)
     wait(lambda: s.state == 2)
     check_wheel(s)
+    check_rc_controls(s)
     check_toolbar_width(220)
     check_navigation()
     print("Next and Previous buttons sent the corresponding Opus viewer actions", flush=True)
@@ -319,6 +477,15 @@ try:
     assert not helper_names(), "Stop during loading started a helper"
     print("Stop while playing, paused and opening passed; Play restarted the same file at the beginning", flush=True)
     check_repeat()
+    with tempfile.TemporaryDirectory() as folder:
+        bad = Path(folder) / "damaged.mp4"
+        bad.write_bytes(b"damaged local test fixture")
+        click(106)
+        click(106)
+        load(bad)
+        wait(lambda: text_of(get(105)) == "VLC could not play this file")
+        click(106)
+        print("Damaged file returned control; checking recovery with valid media", flush=True)
     started = time.monotonic()
     for i in range(30):
         load(video if i % 2 else second)

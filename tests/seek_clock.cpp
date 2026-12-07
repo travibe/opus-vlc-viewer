@@ -23,4 +23,7 @@ int main() {
     clock.request(10000, 9200);
     assert(clock.sample(5000, 9550) == 10000);
     assert(clock.sample(5400, 13200) == 5400);
+    clock.request(10000, 20000);
+    assert(clock.sample(12000, 21000, 200) == 12000);
+    assert(clock.sample(18000, 21100, 200) == 12000);
 }

@@ -13,13 +13,13 @@ struct SeekClock {
         issuedAt = now;
     }
 
-    std::int64_t sample(std::int64_t actual, std::uint64_t now) {
+    std::int64_t sample(std::int64_t actual, std::uint64_t now, int ratePercent = 100) {
         const auto elapsed = static_cast<std::int64_t>(now - issuedAt);
         if (target >= 0) {
             // If the decoder genuinely failed to seek, eventually show its real clock.
             if (elapsed >= 4000) target = -1;
             else {
-                if (actual >= target && actual <= target + elapsed + 250)
+                if (actual >= target && actual <= target + elapsed * ratePercent / 100 + 250)
                     displayed = std::max(displayed, actual);
                 return displayed;
             }

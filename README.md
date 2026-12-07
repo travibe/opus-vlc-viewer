@@ -2,12 +2,12 @@
 
 An independent Windows x64 viewer plugin that plays local video and audio inside the Directory Opus viewer pane using LibVLC. Playback runs in a separate process so you can keep browsing while the next clip loads.
 
-[Beta 5 release notes](downloads/v0.1.0-beta.5.md)
+[1.0 RC2 release notes](downloads/v1.0.0-rc.2.md)
 
-## Install the beta
+## Install the release candidate
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download the [Beta 5 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v0.1.0-beta.5/OpusVlcViewer-0.1.0-beta.5-win-x64.zip) and extract it.
+2. Download the [1.0 RC2 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.2/OpusVlcViewer-1.0.0-rc.2-win-x64.zip) and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
 4. In **Settings > Preferences > Viewer > Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
 5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, stop, next file, repeat, mute, and volume controls. Hover over a button to see its function.
@@ -20,7 +20,21 @@ Hover over the picture or seek bar and roll up to jump forward five seconds per 
 
 Stop (■), immediately to the right of Play/Pause, ends playback. Press Play to start the same file from the beginning. The repeat arrows cycle through Off, Repeat folder (highlighted), and Repeat one (highlighted with a 1). Repeat folder plays supported media in filename order inside the preview and wraps to the first file. Repeat one loops the current file until you stop it or turn repeat off. Right-click the repeat arrows for Replay from start.
 
+Click the video picture or the music spectrum once to pause, and click again to resume. Music files show frequency bars driven by the playing audio. Low frequencies appear on the left and high frequencies on the right. Space plays or pauses, M mutes or unmutes, and the left and right arrows seek five seconds. F toggles fullscreen and Esc returns to the pane. The fullscreen button works with the mouse and keeps the same playback session and controls. Fullscreen enlarges the performance-oriented preview (up to 960 × 540).
+
+Hover over the seek bar to see the time at the pointer. Click the clock to switch between elapsed and remaining time. The viewer remembers that choice. Click 1× to choose 0.5×, 0.75×, 1×, 1.25×, 1.5× or 2×. At another speed, click the speed button once to return to 1×. Right-click it at any speed to open the menu.
+
 ## What has been tested
+
+RC2 was tested with generated audio and video in the Opus SDK host on one Windows PC. The picture and the audio display both paused and resumed on click. Rendered bars shifted from bass to treble and fell during silence. An MP3 with embedded artwork also displayed the changing spectrum. The existing playback, fullscreen, rapid-selection and helper-cleanup tests passed.
+
+In the installed Directory Opus 13.25.7 viewer pane with VLC 3.0.24, seven generated legacy samples passed. AVI covered Xvid-tagged MPEG-4 Part 2 with MP3 audio and Microsoft MPEG-4 v2 with PCM audio. MPG covered MPEG-1 with MP2 audio and MPEG-2 with AC-3 audio. WMV covered Windows Media Video 7, 8 and 9 (Main Profile). Each file produced decoded pictures and played audio buffers, paused and resumed by clicking the picture, and accepted forward and backward seeks.
+
+RC1 checks follow.
+
+Tested on one Windows PC with Directory Opus 13.25.7 and VLC 3.0.24. In the installed viewer, a drag selected three files while an MP4 played. After switching to an MKV, Space paused playback at 0:12, F opened fullscreen, and Esc returned to the same paused frame and time.
+
+A fresh extraction of the release ZIP passed the SDK-host tests for focus-scoped shortcuts, hover and remaining time, six speed settings, measured 2× playback, fullscreen while playing and paused, and closing the viewer during fullscreen audio. The tests also covered repeat, damaged-file recovery, 30 rapid file selections, saved preferences and helper shutdown. Testing on another PC is the remaining compatibility check.
 
 Beta 5 was checked in an SDK host with a fresh process for preference persistence. Also verified five-second forward and backward wheel jumps and the Play/Pause context menu in the installed Directory Opus viewer pane.
 
@@ -46,10 +60,10 @@ This version supports common media files on the filesystem. Playlist playback, t
 4. ~~Improve file selection during playback and preserve video display proportions.~~ Beta 4
 5. ~~Remember volume and mute after restarting Opus.~~ Beta 5 also adds mouse-wheel seeking, Stop, and repeat modes.
 6. ~~Choose whether a newly selected file plays automatically or opens paused.~~ Beta 5
-7. **Up next** — Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
-8. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
-9. Add playback speed controls with a one-click return to normal speed.
-10. Add fullscreen playback that returns to the same point in the viewer pane.
+7. ~~Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.~~ 1.0 RC1
+8. ~~Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.~~ 1.0 RC1
+9. ~~Add playback speed controls with a one-click return to normal speed.~~ 1.0 RC1
+10. ~~Add fullscreen playback that returns to the same point in the viewer pane.~~ 1.0 RC1
 
 Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
 

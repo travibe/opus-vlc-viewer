@@ -12,6 +12,7 @@ struct Session {
     volatile LONG frames, lostFrames, audioBuffers, seekable;
     volatile LONG wheelSeconds, repeatMode;
     wchar_t nextPath[32768]; // Published by the helper before setting Finished.
+    volatile LONG ratePercent, appliedRate; // RC1 extension, negotiated at helper startup.
 };
 inline LONG readValue(volatile LONG& v) { return InterlockedCompareExchange(&v, 0, 0); }
 inline void setValue(volatile LONG& v, LONG n) { InterlockedExchange(&v, n); }
