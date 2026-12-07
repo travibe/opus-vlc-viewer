@@ -8,8 +8,8 @@ if errorlevel 1 exit /b 1
 if not exist build mkdir build
 if not exist dist mkdir dist
 set "opts=/nologo /std:c++17 /EHsc /O2 /W4 /MT /DUNICODE /D_UNICODE /DNOMINMAX /guard:cf /utf-8"
-cl %opts% /I"%OPUS_SDK%\headers" /LD viewer.cpp /Fo:build\viewer.obj /link user32.lib gdi32.lib ole32.lib comctl32.lib shlwapi.lib uxtheme.lib /IMPLIB:build\OpusVlcViewer.lib /OUT:dist\OpusVlcViewer.dll
+cl %opts% /I"%OPUS_SDK%\headers" /LD viewer.cpp /Fo:build\viewer.obj /link user32.lib gdi32.lib ole32.lib comctl32.lib shlwapi.lib uxtheme.lib advapi32.lib /IMPLIB:build\OpusVlcViewer.lib /OUT:dist\OpusVlcViewer.dll
 if errorlevel 1 exit /b 1
-cl %opts% /I"%VLC_HEADERS%" player.cpp /Fo:build\player.obj /link shell32.lib user32.lib /SUBSYSTEM:WINDOWS /OUT:dist\OpusVlcPlayer.exe
+cl %opts% /I"%VLC_HEADERS%" player.cpp /Fo:build\player.obj /link shell32.lib user32.lib shlwapi.lib /SUBSYSTEM:WINDOWS /OUT:dist\OpusVlcPlayer.exe
 exit /b %errorlevel%
 

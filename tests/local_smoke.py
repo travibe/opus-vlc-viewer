@@ -6,12 +6,18 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+import shutil
 import sys
 import time
 import tkinter as tk
+import uuid
+import winreg
 
 ROOT = Path(__file__).resolve().parents[1]
-video, second, audio = [Path(arg).resolve() for arg in sys.argv[1:]]
+video, second, audio = [Path(arg).resolve() for arg in sys.argv[1:4]]
+restart_check = len(sys.argv) == 5
+test_key = sys.argv[4] if restart_check else "Software\\OpusVlcViewerTest-" + uuid.uuid4().hex
 root = tk.Tk()
 root.title("VLC viewer local playback test")
 root.geometry("680x400")
@@ -64,14 +70,14 @@ def session():
     mapping = mmap.mmap(-1, C.sizeof(Session), tagname=names[0].decode())
     return mapping, Session.from_buffer(mapping)
 
-def start(path):
+def start(path, expected_state=1):
     t = time.monotonic()
     load(path)
     session.after = t + .27
     mapping, s = session()
     assert s.path == str(path)
-    wait(lambda: s.state in (1, 4, 5))
-    assert s.state == 1, f"playback failed, state {s.state}"
+    wait(lambda: s.state in (expected_state, 4, 5))
+    assert s.state == expected_state, f"playback failed, state {s.state}"
     return mapping, s
 
 def click(control):
@@ -93,12 +99,49 @@ def check_toolbar_width(width):
         return bounds
     pane_rect = rect(pane)
     play, mute, seek, volume, clock, replay, previous, next_file = [rect(get(i)) for i in range(101, 109)]
-    for control in (play, mute, seek, volume, clock, replay, previous, next_file):
+    stop = rect(get(110))
+    for control in (play, stop, mute, seek, volume, clock, replay, previous, next_file):
         assert pane_rect.left <= control.left < control.right <= pane_rect.right
         assert pane_rect.top <= control.top < control.bottom <= pane_rect.bottom
     assert clock.right <= seek.left and seek.bottom <= play.top
-    assert previous.right <= play.left and play.right <= next_file.left and next_file.right <= replay.left
+    assert previous.right <= play.left and play.right <= stop.left and stop.right <= next_file.left and next_file.right <= replay.left
     assert replay.right <= mute.left and mute.right <= volume.left
+
+def text_of(control):
+    label = C.create_unicode_buffer(256)
+    user.GetWindowTextW(control, label, len(label))
+    return label.value
+
+def check_repeat():
+    def toggle(expected):
+        send(get(106), 0xF5, 0, 0)
+        assert text_of(get(106)) == expected
+    def end_and_reopen(current, expected):
+        seek_gesture(.97)
+        wait(lambda: current.state == 3)
+        wait(lambda: text_of(get(105)) == "Opening..." or not user.IsWindowEnabled(get(101)))
+        session.after = time.monotonic() + .4
+        mapping, reopened = session()
+        wait(lambda: reopened.state == 1)
+        assert Path(reopened.path) == expected and reopened.seconds < 4
+        return mapping, reopened
+    with tempfile.TemporaryDirectory() as folder:
+        a, b = (Path(folder) / n for n in ("A.mp4", "B.mp4"))
+        for dest in (a, b):
+            shutil.copyfile(video, dest)
+        (Path(folder) / "AA.txt").touch()
+        mapping, current = start(a)
+        toggle("Repeat folder")
+        mapping, current = end_and_reopen(current, b)
+        mapping, current = end_and_reopen(current, a)
+        toggle("Repeat one")
+        for _ in range(2):
+            mapping, current = end_and_reopen(current, a)
+        toggle("Repeat off")
+        seek_gesture(.97)
+        wait(lambda: current.state == 3 and text_of(get(105)) == "Finished")
+        load(video)
+    print("Repeat folder played A, B, A; Repeat one restarted A twice; Repeat off finished", flush=True)
 
 def check_navigation():
     # Act as the Opus parent. A real button click must request the host's file action.
@@ -145,7 +188,52 @@ def seek_gesture(fraction, drag_to=None):
         send(bar, 0x200, 1, point(drag_to))  # WM_MOUSEMOVE
     send(bar, 0x202, 0, point(fraction if drag_to is None else drag_to))
 
+def check_wheel(s):
+    assert send(pane, base + 7, 0, 0) & (1 << 10)
+    point = W.POINT(10, 10)
+    user.ClientToScreen.argtypes = [W.HWND, C.POINTER(W.POINT)]
+    assert user.ClientToScreen(pane, C.byref(point))
+    def wheel(delta, x=point.x):
+        send(pane, base + 22, (delta & 0xffff) << 16, (x & 0xffff) | ((point.y & 0xffff) << 16))
+    seek_gesture(.10)
+    wait(lambda: s.state == 2 and 80 <= s.position <= 120)
+    origin = s.position * s.duration / 1000
+    wheel(120, point.x - 100)
+    wheel(60)
+    settle = time.monotonic() + .25
+    wait(lambda: time.monotonic() >= settle)
+    assert abs(s.position * s.duration / 1000 - origin) < .2
+    wheel(60)
+    wheel(120)
+    wait(lambda: abs(s.position * s.duration / 1000 - origin - 10) < .3 and s.state == 2)
+    wheel(-120)
+    wait(lambda: abs(s.position * s.duration / 1000 - origin - 5) < .3)
+    wheel(-1200)
+    wait(lambda: s.position < 10 and s.state == 2)
+    click(101)
+    wait(lambda: s.state == 1)
+    wheel(120)
+    wait(lambda: 4 <= s.seconds <= 7 and s.state == 1)
+    click(101)
+    wait(lambda: s.state == 2)
+    print("Wheel seek passed while playing and paused, including bursts, partial notches, start clamp and outside-pane input", flush=True)
+
+# Redirect just this test host's HKCU lookups so tests never overwrite user preferences.
+test_hive = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, test_key, access=winreg.KEY_ALL_ACCESS)
+override = C.windll.advapi32.RegOverridePredefKey
+override.argtypes = [W.HKEY, W.HKEY]
+assert override(W.HKEY(winreg.HKEY_CURRENT_USER), W.HKEY(int(test_hive))) == 0
 try:
+    if restart_check:
+        mapping, s = start(video, 2)
+        assert s.volume == 24 and s.mute == 1 and s.seconds == 0
+        check_wheel(s)
+        mapping2, s2 = start(audio, 2)
+        assert s2.seconds == 0
+        click(101)
+        wait(lambda: s2.state == 1 and s2.seconds >= 1)
+        print("Fresh host restored volume, mute and paused-start mode for video and audio", flush=True)
+        sys.exit(0)
     mapping, s = start(video)
     wait(lambda: s.frames >= 10 and s.audioBuffers > 0)
     # A sibling capturing the mouse represents the host file list, outside the viewer.
@@ -177,6 +265,7 @@ try:
     print(f"MP4: {s.frames} displayed frames, {s.lostFrames} lost, {s.audioBuffers} played audio buffers", flush=True)
     click(101)
     wait(lambda: s.state == 2)
+    check_wheel(s)
     check_toolbar_width(220)
     check_navigation()
     print("Next and Previous buttons sent the corresponding Opus viewer actions", flush=True)
@@ -200,17 +289,36 @@ try:
     print(f"Pause/resume, seek to {s.seconds}s/{s.duration}s and mute/volume control commands passed", flush=True)
     click(101)
     wait(lambda: s.state == 2)
-    click(106)
+    send(pane, 0x111, 111, 0)  # Replay from start menu command
     wait(lambda: s.state == 1 and s.position < 75)
     print("Replay from pause and toolbar geometry at 220 and 680 pixels passed", flush=True)
     seek_gesture(.96)
     wait(lambda: s.state == 3)
-    wait(lambda: bool(user.IsWindowEnabled(get(106))))
-    click(106)
+    wait(lambda: text_of(get(101)) == "Replay")
+    send(pane, 0x111, 111, 0)  # Replay from start menu command
     session.after = time.monotonic() + .3
     replay_mapping, restarted = session()
     wait(lambda: restarted.state == 1 and restarted.frames > 0)
     print("Replay after end of clip started a fresh playback session", flush=True)
+    for paused in (False, True):
+        if paused:
+            click(101)
+            wait(lambda: restarted.state == 2)
+        send(get(110), 0xF5, 0, 0)  # Stop via BM_CLICK.
+        assert send(get(103), 0x400, 0, 0) == 0 and not user.IsWindowEnabled(get(110))
+        assert not helper_names() and user.IsWindowEnabled(get(101))
+        click(101)
+        session.after = time.monotonic() + .3
+        replay_mapping, restarted = session()
+        wait(lambda: restarted.state == 1 and restarted.frames > 0)
+        assert restarted.seconds < 4 and restarted.path == str(video)
+    load(second)
+    send(get(110), 0xF5, 0, 0)
+    deadline = time.monotonic() + .3
+    wait(lambda: time.monotonic() >= deadline)
+    assert not helper_names(), "Stop during loading started a helper"
+    print("Stop while playing, paused and opening passed; Play restarted the same file at the beginning", flush=True)
+    check_repeat()
     started = time.monotonic()
     for i in range(30):
         load(video if i % 2 else second)
@@ -227,10 +335,20 @@ try:
     mapping3, s3 = start(audio)
     wait(lambda: s3.audioBuffers > 0)
     print(f"FLAC: {s3.audioBuffers} played audio buffers", flush=True)
+    send(pane, 0x111, 109, 0)  # Autoplay menu command
+    subprocess.run([sys.executable, __file__, str(video), str(second), str(audio), test_key], check=True)
 finally:
     user.DestroyWindow(pane)
     root.destroy()
     dll.DVP_Uninit()
+    assert override(W.HKEY(winreg.HKEY_CURRENT_USER), None) == 0
+    test_hive.Close()
+    if not restart_check:
+        for suffix in ("\\Software\\OpusVlcViewer", "\\Software", ""):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_key + suffix)
+            except FileNotFoundError:
+                pass
 assert not helper_names(), "helper still present after closing pane"
 print("Helper exited when viewer closed", flush=True)
 

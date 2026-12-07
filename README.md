@@ -2,21 +2,27 @@
 
 An independent Windows x64 viewer plugin that plays local video and audio inside the Directory Opus viewer pane using LibVLC. Playback runs in a separate process so you can keep browsing while the next clip loads.
 
-[Beta 4 release notes](downloads/v0.1.0-beta.4.md)
+[Beta 5 release notes](downloads/v0.1.0-beta.5.md)
 
 ## Install the beta
 
 1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download the [Beta 4 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v0.1.0-beta.4/OpusVlcViewer-0.1.0-beta.4-win-x64.zip) and extract it.
+2. Download the [Beta 5 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v0.1.0-beta.5/OpusVlcViewer-0.1.0-beta.5-win-x64.zip) and extract it.
 3. Enter `/home/Viewers` in the Opus location bar. Copy both `OpusVlcViewer.dll` and `OpusVlcPlayer.exe` there.
 4. In **Settings > Preferences > Viewer > Plugins**, click **Refresh**, enable **VLC Media Viewer**, move it above **Video & Audio**, and click **OK**.
-5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, next file, replay from start, mute, and volume controls. Hover over a button to see its function.
+5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, stop, next file, repeat, mute, and volume controls. Hover over a button to see its function.
 
 Upgrading from an earlier beta? Close active previews, then copy both files into the same Viewers folder, replacing the older copies. If Windows says a file is in use, save your work and fully exit Opus before copying. Reopen Opus and select a clip.
 
 To switch back, uncheck **VLC Media Viewer** and select another file. To uninstall, close any active VLC previews and remove the two files you copied. If Windows reports either file is in use, save your work and exit Opus before removing it.
 
+Hover over the picture or seek bar and roll up to jump forward five seconds per notch, or down to go back. Right-click Play/Pause and uncheck “Autoplay newly selected files” to open the next file paused. Check it again to restore autoplay. The viewer remembers this choice, volume and mute for your Windows user.
+
+Stop (■), immediately to the right of Play/Pause, ends playback. Press Play to start the same file from the beginning. The repeat arrows cycle through Off, Repeat folder (highlighted), and Repeat one (highlighted with a 1). Repeat folder plays supported media in filename order inside the preview and wraps to the first file. Repeat one loops the current file until you stop it or turn repeat off. Right-click the repeat arrows for Replay from start.
+
 ## What has been tested
+
+Beta 5 was checked in an SDK host with a fresh process for preference persistence. Also verified five-second forward and backward wheel jumps and the Play/Pause context menu in the installed Directory Opus viewer pane.
 
 Beta 4 prioritizes file selection during video playback. It renders a pane-sized preview up to 960 × 540 pixels and waits until you release a file selection before opening the next clip. The picture follows the video track's display aspect ratio and rotation, including widescreen footage stored with non-square pixels.
 
@@ -38,9 +44,9 @@ This version supports common media files on the filesystem. Playlist playback, t
 2. ~~Click or drag the seek bar to jump to a point in a clip, even while paused.~~ Beta 2
 3. ~~Add VLC-style playback controls with Previous and Next file buttons.~~ Beta 3
 4. ~~Improve file selection during playback and preserve video display proportions.~~ Beta 4
-5. **Up next** — Remember volume and mute after restarting Opus.
-6. Choose whether a newly selected file plays automatically or opens paused.
-7. Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
+5. ~~Remember volume and mute after restarting Opus.~~ Beta 5 also adds mouse-wheel seeking, Stop, and repeat modes.
+6. ~~Choose whether a newly selected file plays automatically or opens paused.~~ Beta 5
+7. **Up next** — Add keyboard shortcuts for play/pause, mute, and short jumps when the viewer has focus.
 8. Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.
 9. Add playback speed controls with a one-click return to normal speed.
 10. Add fullscreen playback that returns to the same point in the viewer pane.

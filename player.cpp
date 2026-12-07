@@ -1,4 +1,8 @@
 #include "shared.h"
+#include "media_types.h"
+#include <strsafe.h>
+#include <cstddef>
+#include "seek_clock.h"
 #include <shlobj.h>
 #include <shellapi.h>
 #include <string>
@@ -11,10 +15,10 @@
 
 // Resolve only from the installed 64-bit VLC directory, in this process alone.
 #define VLC_FUNCTIONS(X) \
-    X(new) X(release) X(get_version) X(media_new_path) X(media_release) X(media_get_stats) \
+    X(new) X(release) X(get_version) X(media_new_path) X(media_add_option) X(media_release) X(media_get_stats) \
     X(media_player_new_from_media) X(media_player_release) X(media_player_set_hwnd) \
     X(media_player_play) X(media_player_stop) X(media_player_get_state) \
-    X(media_player_set_pause) X(media_player_get_time) X(media_player_get_length) \
+    X(media_player_set_pause) X(media_player_get_time) X(media_player_set_time) X(media_player_get_length) \
     X(media_player_get_position) X(media_player_set_position) X(media_player_is_seekable) \
     X(audio_set_volume) X(audio_set_mute) X(video_set_mouse_input) X(video_set_key_input) \
     X(video_set_callbacks) X(video_set_format_callbacks) X(video_get_track) \
@@ -128,7 +132,29 @@ static void displayFrame(void* opaque,void* picture) {
     f->held=nullptr;
     InvalidateRect(f->target.surface,nullptr,FALSE);
 }
-static void play(Session& s,PreviewFrames* frames) {
+// Enumerate on the helper side so a slow folder cannot stall the Opus file list.
+static void nextFolderFile(Session& s) {
+    const wchar_t* name = PathFindFileNameW(s.path);
+    const std::wstring folder(s.path, static_cast<size_t>(name - s.path));
+    if (folder.empty()) return;
+    WIN32_FIND_DATAW entry{};
+    HANDLE scan = FindFirstFileW((folder + L"*").c_str(),&entry);
+    if (scan == INVALID_HANDLE_VALUE) return;
+    std::wstring first, next;
+    do {
+        if ((entry.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM)) ||
+            mediaKind(entry.cFileName) == MediaKind::Unknown) continue;
+        const wchar_t* candidate = entry.cFileName;
+        if (first.empty() || _wcsicmp(candidate,first.c_str()) < 0) first = candidate;
+        if (_wcsicmp(candidate,name) > 0 && (next.empty() || _wcsicmp(candidate,next.c_str()) < 0))
+            next = candidate;
+    } while (FindNextFileW(scan,&entry));
+    const bool complete = GetLastError() == ERROR_NO_MORE_FILES;
+    FindClose(scan);
+    if (complete && !first.empty())
+        StringCchCopyW(s.nextPath,_countof(s.nextPath),(folder + (next.empty() ? first : next)).c_str());
+}
+static void play(Session& s,PreviewFrames* frames,bool supportsRepeat) {
     Vlc vlc;
     if (!vlc.load()) { setValue(s.state, RuntimeError); return; }
     const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact", "--no-metadata-network-access"};
@@ -138,6 +164,7 @@ static void play(Session& s,PreviewFrames* frames) {
     std::string path(bytes, '\0');
     if (bytes) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.path, -1, path.data(), bytes, nullptr, nullptr);
     auto media = bytes ? vlc.fn_media_new_path(instance, path.c_str()) : nullptr;
+    if (media && readValue(s.pause)) vlc.fn_media_add_option(media,":start-paused");
     auto player = media ? vlc.fn_media_player_new_from_media(media) : nullptr;
     VideoTarget target{reinterpret_cast<HWND>(s.surface),frames};
     if (player) {
@@ -149,6 +176,7 @@ static void play(Session& s,PreviewFrames* frames) {
         vlc.fn_video_set_key_input(player, 0);
         int volume = -1, mute = -1, pause = 0;
         ULONGLONG nextAspectCheck=0;
+        SeekClock timeline;
         // Apply the saved levels before the first audio samples arrive.
         vlc.fn_audio_set_volume(player, readValue(s.volume));
         vlc.fn_audio_set_mute(player, readValue(s.mute));
@@ -156,6 +184,7 @@ static void play(Session& s,PreviewFrames* frames) {
             for (;;) {
                 const auto state = vlc.fn_media_player_get_state(player);
                 if (state == libvlc_Error || state == libvlc_Ended || state == libvlc_Stopped) {
+                    if (state == libvlc_Ended && supportsRepeat && readValue(s.repeatMode) == RepeatFolder) nextFolderFile(s);
                     setValue(s.state, state == libvlc_Ended ? Finished : MediaError);
                     break;
                 }
@@ -175,10 +204,29 @@ static void play(Session& s,PreviewFrames* frames) {
                     const int nextPause = readValue(s.pause);
                     if (pause != nextPause) { vlc.fn_media_player_set_pause(player, nextPause); pause = nextPause; }
                     LONG seek = InterlockedExchange(&s.seekTo, -1);
-                    if (seek >= 0) vlc.fn_media_player_set_position(player, std::clamp(seek, 0L, 1000L) / 1000.f);
-                    setValue(s.position, static_cast<LONG>(1000 * vlc.fn_media_player_get_position(player)));
-                    setValue(s.seconds, static_cast<LONG>(vlc.fn_media_player_get_time(player) / 1000));
-                    setValue(s.duration, static_cast<LONG>(vlc.fn_media_player_get_length(player) / 1000));
+                    LONG seconds = InterlockedExchange(&s.wheelSeconds,0);
+                    const auto length = vlc.fn_media_player_get_length(player);
+                    const auto now = GetTickCount64();
+                    auto shown = timeline.sample(vlc.fn_media_player_get_time(player), now);
+                    if (seek >= 0) {
+                        seek = std::clamp(seek, 0L, 1000L);
+                        vlc.fn_media_player_set_position(player, seek / 1000.f);
+                        if (length > 0) {
+                            shown = length * seek / 1000;
+                            timeline.request(shown,now);
+                        }
+                    }
+                    if (seconds && length > 0 && vlc.fn_media_player_is_seekable(player)) {
+                        shown = std::clamp<libvlc_time_t>(shown + seconds * 1000LL, 0, length - 1);
+                        vlc.fn_media_player_set_time(player,shown);
+                        timeline.request(shown,now);
+                    }
+                    const LONG position = length > 0 && shown >= 0
+                        ? static_cast<LONG>(1000.0 * std::min<libvlc_time_t>(shown,length) / length)
+                        : static_cast<LONG>(1000 * vlc.fn_media_player_get_position(player));
+                    setValue(s.position,position);
+                    setValue(s.seconds,static_cast<LONG>(std::max<libvlc_time_t>(shown,0) / 1000));
+                    setValue(s.duration,static_cast<LONG>(length / 1000));
                     setValue(s.seekable, vlc.fn_media_player_is_seekable(player));
                     libvlc_media_stats_t stats{};
                     if (vlc.fn_media_get_stats(media, &stats)) {
@@ -206,10 +254,13 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     LocalFree(args);
     if (!mapping) return 2;
     auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Session)));
+    const bool supportsRepeat = s != nullptr;
+    // Opus may keep the previous plugin DLL loaded until its open preview is closed.
+    if (!s) s = static_cast<Session*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,offsetof(Session,repeatMode)));
     if (!s) { CloseHandle(mapping); return 3; }
     HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ,FALSE,frameName.c_str());
     auto frames = fm ? static_cast<PreviewFrames*>(MapViewOfFile(fm,FILE_MAP_ALL_ACCESS,0,0,sizeof(PreviewFrames))) : nullptr;
-    play(*s,frames);
+    play(*s,frames,supportsRepeat);
     if (frames) UnmapViewOfFile(frames);
     if (fm) CloseHandle(fm);
     UnmapViewOfFile(s);
