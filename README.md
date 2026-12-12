@@ -1,38 +1,92 @@
 # VLC Media Viewer for Directory Opus
 
-An independent Windows x64 viewer plugin that plays local video and audio inside the Directory Opus viewer pane using LibVLC. Playback runs in a separate process so you can keep browsing while the next clip loads.
+[![Latest release, including release candidates](https://img.shields.io/github/v/release/travibe/opus-vlc-viewer?include_prereleases&sort=semver&label=latest%20release&color=9b4b14)](https://github.com/travibe/opus-vlc-viewer/releases)
+[![ZIP downloads across all releases](https://img.shields.io/github/downloads/travibe/opus-vlc-viewer/total?label=ZIP%20downloads&color=27756C)](https://github.com/travibe/opus-vlc-viewer/releases)
 
-[RC3 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip) · [RC3 release notes](downloads/v1.0.0-rc.3.md)
+**Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. With RC3 you can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-## Install the release candidate
+**[Download 1.0 RC3 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.3.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
-1. Install 64-bit Directory Opus 13 and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location.
-2. Download the [1.0 RC3 Windows x64 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip) and extract it.
-3. Enter `/home/Viewers` in the Opus location bar. Copy `OpusVlcViewer.dll`, `OpusVlcPlayer.exe` and the entire `OpusVlc` subfolder there. The subfolder contains MediaInfo and its license.
-4. Restart Opus. In **Settings > Preferences > Viewer > Plugins**, enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
-5. Open the viewer pane and select a local media file. Click the top seek bar to jump to the point you choose, or drag its thumb. Seeking while paused keeps the clip paused. The lower row has previous file, play/pause, stop, next file, repeat, mute, and volume controls. Hover over a button to see its function.
+[![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
-For an upgrade, finish file operations, save your work and fully exit Opus. Use File Explorer to replace the two files and copy the OpusVlc subfolder into the same Viewers folder. Start Opus again so it reads the new capabilities.
+*The RC3 viewer pane in the Directory Opus SDK test host. All playback examples on this page use generated media.*
 
-To switch back, enable **Video & Audio** and uncheck **VLC Media Viewer**. To uninstall, fully exit Opus and remove the two plugin files and the OpusVlc subfolder you copied.
+## Why I made this
 
-## File information and options
+I wanted to be able to go through a folder full of videos without having to wait on the player every time I clicked another file. I don't mind if it takes a second for the picture to come up. I just want to keep working in the meantime.
 
-In Details view, right-click a column heading and choose fields under **Movies** or **Music**. Opus can also use those values in tooltips, tiles and filters with the viewer pane closed. Available values depend on the file, its tags and the active Opus providers. The viewer reads local file data using MediaInfo and uses Windows property handlers for supported edits. Windows and other Opus providers supply thumbnails and some specialized columns.
+This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write the code and help with the documentation. I chose the features and tested the plugin on my own PC. This is a free, independent community project, unaffiliated with GPSoftware, VideoLAN or MediaArea.
 
-In **Preferences > Viewer > Plugins**, select **VLC Media Viewer** and click **Configure**. Choose playback and mute defaults, optional album art, display dimensions for anamorphic video, click actions, wheel behavior and the seek interval. The spectrum is the default for music.
+## Install or upgrade
 
-Recognized extensions include 3GP, AAC, AIFF, ASF, ASX, AVI, DIV, DIVX, DVR-MS, FLAC, FLV, M1V, M2TS, M2V, M4A, M4V, MKV, MLV, MOV, MP2V, MP3, MP4, MPA, MPE, MPEG, MPG, MPV2, OGG, OGV, OPUS, TS, VOB, WAV, WEBM, WM, WMA, WMV and WTV. Playback depends on VLC's decoder support. ASX previews support relative local media entries in XML playlists. Unsupported codecs, missing tags and some recorded TV files can leave fields blank.
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC3 is a release candidate tested on one PC.
 
-Hover over the picture or seek bar and roll up to jump forward five seconds per notch, or down to go back. Right-click Play/Pause and uncheck “Autoplay newly selected files” to open the next file paused. Check it again to restore autoplay. The viewer remembers this choice, volume and mute for your Windows user.
+1. [Download the RC3 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
+3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
+4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
+5. Open the viewer pane and select a local video or music file. To change the defaults, select **VLC Media Viewer** in the same preferences panel and click **Configure**.
 
-Stop (■), immediately to the right of Play/Pause, ends playback. Press Play to start the same file from the beginning. The repeat arrows cycle through Off, Repeat folder (highlighted), and Repeat one (highlighted with a 1). Repeat folder plays supported media in filename order inside the preview and wraps to the first file. Repeat one loops the current file until you stop it or turn repeat off. Right-click the repeat arrows for Replay from start.
+**To switch back**, re-enable **Video & Audio** and uncheck **VLC Media Viewer**. To uninstall, fully exit Opus and remove only the two files and the subfolder you copied in step 3.
 
-Click the video picture or the music spectrum once to pause, and click again to resume. Music files show frequency bars driven by the playing audio. Low frequencies appear on the left and high frequencies on the right. Space plays or pauses, M mutes or unmutes, and the left and right arrows seek five seconds. F toggles fullscreen and Esc returns to the pane. The fullscreen button works with the mouse and keeps the same playback session and controls. Fullscreen enlarges the performance-oriented preview (up to 960 × 540).
+## Try it in a folder
 
-Hover over the seek bar to see the time at the pointer. Click the clock to switch between elapsed and remaining time. The viewer remembers that choice. Click 1× to choose 0.5×, 0.75×, 1×, 1.25×, 1.5× or 2×. At another speed, click the speed button once to return to 1×. Right-click it at any speed to open the menu.
+| Switch between files | Preview music |
+| --- | --- |
+| [![Animated capture of the plugin playing two video samples and an audio sample in turn](docs/images/preview.gif)](docs/images/preview.gif) | [![Live spectrum bars generated by VLC from a FLAC test signal](docs/images/spectrum.png)](docs/images/spectrum.png) |
+| Two MP4 clips followed by a FLAC. The loop combines short playback excerpts from the SDK host. | Click the spectrum to pause. If you prefer cover art, enable it in **Configure**. |
 
-## What has been tested
+| What you want to do | Default controls |
+| --- | --- |
+| Play or pause | Click the picture or spectrum, or press **Space**. |
+| Find a scene | Click or drag the seek bar, even while paused. Hover to see the time. |
+| Skip ahead or back | Roll the wheel over the picture or seek bar, or press **←** / **→**. The default jump is five seconds. |
+| Go through a folder | Use **Previous**, **Stop** or **Next**. The repeat button cycles through off, folder and one file. |
+| Change speed | Click **1×** to choose a speed from 0.5× to 2×. Click the new speed to reset it. |
+| Mute or go fullscreen | Press **M** to mute or **F** for fullscreen. **Esc** returns to the same playback session. |
+
+Keyboard shortcuts work when the viewer has focus. The preview prioritizes browsing performance and renders up to **960 × 540**, including in fullscreen. It preserves the display aspect ratio and rotation.
+
+### Make the mouse work your way
+
+[![RC3 settings showing autoplay, album art, click actions and wheel seek interval](docs/images/settings.png)](docs/images/settings.png)
+
+Assign single-click, double-click and middle-click separately. The wheel can seek in either direction, adjust volume or do nothing. Choose a seek step of 1, 2, 5, 10, 15, 30 or 60 seconds.
+
+Right-click **Play/Pause** to turn autoplay on or off. The viewer remembers this setting, volume and mute. Right-click **Repeat** to restart the current file. Click the clock to switch between elapsed and remaining time.
+
+## Tooltips and columns with the pane closed
+
+Looking for a movie with a Spanish audio track? In **Details** view, right-click a column header and look under **Movies** for audio languages. Under **Music**, try artist, album, track number or bitrate. Opus can use these fields in info tips, tiles and filters too.
+
+[![Sample data returned by Opus for MP4, MP3, MKV and FLAC, including English and Spanish audio tracks in the MP4](docs/images/metadata.png)](docs/images/metadata.png)
+
+*Test results from four generated files, laid out here for comparison. Your Opus columns and info tips depend on your layout, the file, its tags and the active providers.*
+
+RC3 uses MediaInfo to read local file details without starting playback. Windows property handlers support some metadata edits. Thumbnails and certain specialized columns come from Windows or other Opus providers. [See the available fields in RC3](downloads/v1.0.0-rc.3.md).
+
+## File types and testing
+
+RC3 recognizes **38 extensions**, including all 29 in the stock configuration tested here. Playback depends on the codecs available in VLC.
+
+<details>
+<summary>Show all 38 extensions and format limitations</summary>
+
+3GP, AAC, AIFF, ASF, ASX, AVI, DIV, DIVX, DVR-MS, FLAC, FLV, M1V, M2TS, M2V, M4A, M4V, MKV, MLV, MOV, MP2V, MP3, MP4, MPA, MPE, MPEG, MPG, MPV2, OGG, OGV, OPUS, TS, VOB, WAV, WEBM, WM, WMA, WMV and WTV.
+
+XML ASX playlists can open local media entries with relative paths. Web links and nested playlists are skipped. WTV technical details were limited in testing. DVR-MS and MLV playback still need verification.
+
+</details>
+
+## Help test RC3
+
+If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
+
+- [Share feedback, ask a question or suggest a feature](https://github.com/travibe/opus-vlc-viewer/discussions).
+- [Report a bug](https://github.com/travibe/opus-vlc-viewer/issues/new). Include your Opus and VLC versions, file type, codec if known, and what you were doing. Please leave private paths and personal media out of public reports.
+
+<details>
+<summary>Test history from RC3 back through the betas</summary>
 
 RC3 was checked on one PC with Directory Opus 13.25.8. With Video & Audio disabled, the MP4, MKV and MP3 hover tips and the Details columns displayed media information. An MP4 played in the viewer pane. SDK checks covered 38 extension registrations, cancellation, two audio languages, tagged music, a title edit on an MP4 copy, album artwork, playback controls and rapid selection. Comprehensive codec and file-variant testing remains open.
 
@@ -60,9 +114,12 @@ The Beta 3 toolbar was tested with VLC 3.0.24 in a Windows SDK viewer host at pa
 
 On one PC running Directory Opus 13.25.7, the installed Beta 3 viewer opened an MP3 and displayed Previous file, Play/Pause, Next file, Replay, and Mute.
 
-The viewer and player binaries are unsigned. This community project was built with OpenAI Codex and tested by an Opus user. It is independent of GPSoftware, VideoLAN and MediaArea.
+</details>
 
 ## Roadmap
+
+<details>
+<summary>Completed features by release</summary>
 
 1. ~~Play local video and audio in the viewer pane while keeping Opus responsive as you browse.~~ Beta 1
 2. ~~Click or drag the seek bar to jump to a point in a clip, even while paused.~~ Beta 2
@@ -74,12 +131,12 @@ The viewer and player binaries are unsigned. This community project was built wi
 8. ~~Show the time under the pointer on the seek bar and let users switch between elapsed and remaining time.~~ 1.0 RC1
 9. ~~Add playback speed controls with a one-click return to normal speed.~~ 1.0 RC1
 10. ~~Add fullscreen playback that returns to the same point in the viewer pane.~~ 1.0 RC1
+11. ~~Click to pause and show a live spectrum for music.~~ 1.0 RC2
+12. ~~Add media tooltips, columns, configurable mouse controls and optional album art.~~ 1.0 RC3
+
+</details>
 
 Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
-
-## Feedback
-
-Open a GitHub issue with your Opus and VLC versions, the file format and codec if known, and whether the issue occurs on selection, during playback, or when seeking.
 
 ## Build from source
 
