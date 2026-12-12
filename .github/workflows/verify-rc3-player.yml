@@ -54,7 +54,10 @@ jobs:
           if (!$flags -or !$compile) { throw 'Missing compiler settings' }
           $env:VLC_HEADERS = "$pwd\vlc-3.0.24\include"
           New-Item build,dist -ItemType Directory | Out-Null
-          @('@echo off', "call ""$vs\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 || exit /b 1", 'echo MSVC %VCToolsVersion% SDK %WindowsSDKVersion%', $flags, $compile, 'exit /b %errorlevel%') | Set-Content -Encoding ascii verify.cmd
+          @('@echo off', "call ""$vs\Common7\Tools\VsDevCmd.bat"" -arch=x64 -host_arch=x64 -winsdk=10.0.22621.0 || exit /b 1", 'echo MSVC %VCToolsVersion% SDK %WindowsSDKVersion%', $flags, $compile, 'exit /b %errorlevel%') | Set-Content -Encoding ascii verify.cmd
+          $tools = "$vs\VC\Tools\MSVC\14.44.35207"
+          (Get-Item "$tools\bin\Hostx64\x64\cl.exe").VersionInfo.FileVersion
+          Get-FileHash "$tools\lib\x64\libcmt.lib","$tools\lib\x64\libcpmt.lib","${env:ProgramFiles(x86)}\Windows Kits\10\Lib\10.0.22621.0\ucrt\x64\libucrt.lib" | ForEach-Object { Write-Host (Split-Path $_.Path -Leaf) $_.Hash }
           .\verify.cmd
           if ($LASTEXITCODE) { throw 'Build failed' }
 
