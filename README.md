@@ -7,6 +7,18 @@
 
 **[Download 1.0 RC4 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.4.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
+**New in RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
+
+## Antivirus review update · December 12, 2026
+
+**Microsoft classified the RC3 playback helper (OpusVlcPlayer.exe) as “Not malware” and said it removed the detection.** When I checked, the submission page still showed the overall case in progress and the cloud and client checks pending.
+
+I reproduced three alerts in the [VirusTotal report for RC3](https://www.virustotal.com/gui/file/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9/detection) and requested reviews from Microsoft, Symantec and CrowdStrike. Symantec acknowledged the submission. I sent CrowdStrike the requested sample information and [automated analysis report](https://hybrid-analysis.com/sample/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9). That report flagged the file. I have no final decision from either vendor yet.
+
+The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Microsoft’s finding applies only to the submitted RC3 helper.** RC4 uses a different executable. Both RC4 binaries are unsigned.
+
+If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC4 ZIP checksum](downloads/v1.0.0-rc.4.md#download-verification).
+
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
 *The RC3 viewer pane in the Directory Opus SDK test host. All playback examples on this page use generated media.*
@@ -19,7 +31,7 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 ## Install or upgrade
 
-You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC4 is a release candidate tested on one PC. Some antivirus engines flagged the previous RC3 helper, which I submitted for review. [Read the RC4 security notes and verify the ZIP](downloads/v1.0.0-rc.4.md#testing-and-limits).
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC4 is a release candidate tested on one PC.
 
 1. [Download the RC4 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
 2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
@@ -153,4 +165,4 @@ Use the Visual Studio 2022 x64 C++ build tools and a Windows SDK. Download the [
 
 Extract the signed `MediaInfo.dll` from [MediaInfo 26.10 for Windows x64](https://mediaarea.net/download/binary/libmediainfo0/26.10/MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip). Save the [library license](https://raw.githubusercontent.com/MediaArea/MediaInfoLib/v26.10/License.html) as `MediaInfo-License.html` beside it. Set `MEDIAINFO_DIR` to their folder. Run `build.cmd` and use the files and subfolder in `dist`.
 
-For a fresh build with verified inputs, run **tools/verify-build.ps1** in PowerShell 7 with the Visual Studio 2022 C++ tools and Windows SDK 10.0.22621.0 installed. It checks dependency hashes, builds both binaries, verifies exports, tests the seek clock and creates a ZIP with SHA-256 checksums.
+For a fresh build with verified inputs, run **tools/verify-build.ps1** in PowerShell 7 with Python 3.12 or later, the Visual Studio 2022 C++ tools and Windows SDK 10.0.22621.0 installed. It checks dependency hashes, builds both binaries, verifies exports, tests the seek clock and creates a ZIP with SHA-256 checksums.

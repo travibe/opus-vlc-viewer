@@ -21,12 +21,28 @@ Get-VerifiedInput 'https://cdn2.gpsoft.com.au/files/Misc/opus_sdk.zip' 'opus_sdk
 Get-VerifiedInput 'https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz' 'vlc-src.tar.xz' 'E7CAB503D1D7D5849B89D2CF0E1EE60D0EF6D012407791B644B9CFC0CC225FDF'
 Get-VerifiedInput 'https://mediaarea.net/download/binary/libmediainfo0/26.10/MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip' 'MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip' '4EFE172DF014693732E8B64A004CF382B8599EAF86BE26A9B38C0D2993E60E1D'
 Get-VerifiedInput 'https://raw.githubusercontent.com/MediaArea/MediaInfoLib/v26.10/License.html' 'MediaInfo-License.html' 'DA6D89C8E74013FA1BE6065EF6B04C7198292100EAE1C81703D6B80A3F81ABEE'
-tar.exe -xf inputs/opus_sdk.zip -C inputs/opus headers
-if ($LASTEXITCODE) { throw 'Opus extraction failed' }
-tar.exe -xf inputs/vlc-src.tar.xz -C inputs vlc-3.0.24/include/vlc
-if ($LASTEXITCODE) { throw 'VLC extraction failed' }
-tar.exe -xf inputs/MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip -C inputs/media MediaInfo.dll
-if ($LASTEXITCODE) { throw 'MediaInfo extraction failed' }
+# Avoid a potential Windows tar stall on hosted runners. Use Python 3.12+ to extract
+# only the reviewed inputs from the archives whose hashes were checked above.
+Write-Host 'Extracting SDK headers and MediaInfo'
+@'
+from pathlib import Path
+import tarfile, zipfile
+if not hasattr(tarfile,'data_filter'):
+    raise SystemExit('Python 3.12 or later is required')
+base = Path('inputs')
+with zipfile.ZipFile(base/'opus_sdk.zip') as sdk:
+    for item in sdk.namelist():
+        if item.startswith('headers/') and item.endswith('.h'):
+            sdk.extract(item,base/'opus')
+with tarfile.open(base/'vlc-src.tar.xz','r:xz') as vlc:
+    for item in vlc:
+        if item.isfile() and item.name.startswith('vlc-3.0.24/include/vlc/'):
+            vlc.extract(item,base,filter='data')
+with zipfile.ZipFile(base/'MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip') as media:
+    media.extract('MediaInfo.dll',base/'media')
+'@ | python -
+if ($LASTEXITCODE) { throw 'Dependency extraction failed' }
+Write-Host 'Verified inputs extracted. Locating Visual Studio.'
 Copy-Item inputs/MediaInfo-License.html inputs/media
 $env:OPUS_SDK="$pwd\inputs\opus"
 $env:VLC_HEADERS="$pwd\inputs\vlc-3.0.24\include"
