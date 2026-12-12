@@ -17,6 +17,8 @@ I reproduced three alerts in the [VirusTotal report for RC3](https://www.virusto
 
 The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Microsoft’s finding applies only to the submitted RC3 helper.** RC4 uses a different executable. Both RC4 binaries are unsigned.
 
+[The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
+
 If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC4 ZIP checksum](downloads/v1.0.0-rc.4.md#download-verification).
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
