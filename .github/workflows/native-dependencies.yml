@@ -1,0 +1,61 @@
+name: Native dependencies
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/native-dependencies.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  snapshot:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: write  # Required by GitHub's dependency submission endpoint.
+    steps:
+      - name: Submit direct native dependencies
+        shell: python
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          import datetime
+          import json
+          import os
+          import subprocess
+
+          # Update alongside the release's build instructions and compatibility tests.
+          # Only MediaInfo ships in the ZIP. Host and VLC versions are test references.
+          packages = [
+              ("mediaarea/mediainfolib", "26.10", "runtime", "Bundled MediaInfo.dll"),
+              ("videolan/libvlc", "3.0.24", "runtime", "Tested player library from user-installed VLC 3.x"),
+              ("gpsoftware/directory-opus", "13.25.8", "runtime", "Tested host from user-installed Directory Opus 13"),
+              ("videolan/vlc-headers", "3.0.24", "development", "Headers from the VLC source archive"),
+              ("gpsoftware/directory-opus-plugin-sdk", "13", "development", "Opus 13 SDK, viewer header API 13235"),
+          ]
+          resolved = {}
+          for name, version, scope, role in packages:
+              purl = f"pkg:generic/{name}@{version}"
+              resolved[purl] = {
+                  "package_url": purl, "relationship": "direct",
+                  "scope": scope, "metadata": {"role": role},
+              }
+
+          env = os.environ
+          repo = env["GITHUB_REPOSITORY"]
+          path = ".github/workflows/native-dependencies.yml"
+          snapshot = {
+              "version": 0, "sha": env["GITHUB_SHA"], "ref": env["GITHUB_REF"],
+              "job": {"id": env["GITHUB_RUN_ID"], "correlator": "native-dependencies-main"},
+              "detector": {"name": "opus-vlc-native", "version": "1.0.0",
+                           "url": f"https://github.com/{repo}/blob/main/{path}"},
+              "scanned": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+              "manifests": {path: {"name": path, "file": {"source_location": path},
+                                   "resolved": resolved}},
+          }
+          subprocess.run(
+              ["gh", "api", "--method", "POST", f"repos/{repo}/dependency-graph/snapshots", "--input", "-"],
+              input=json.dumps(snapshot), text=True, check=True,
+          )
