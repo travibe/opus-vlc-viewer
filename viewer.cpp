@@ -11,8 +11,10 @@
 #include <new>
 #include <string>
 #include "viewer plugins.h"
+#include "metadata.h"
 
 static HINSTANCE module;
+static constexpr UINT_PTR ClickTimer = 3;
 static const wchar_t fullscreenClass[] = L"OpusVlcFullscreen";
 static constexpr int rates[] = {50,75,100,125,150,200};
 static constexpr const wchar_t* rateLabels[] = {L"0.5×",L"0.75×",L"1×",L"1.25×",L"1.5×",L"2×"};
@@ -26,6 +28,51 @@ static DWORD preference(const wchar_t* name, DWORD fallback, DWORD maximum) {
 }
 static void savePreference(const wchar_t* name, DWORD value) {
     RegSetKeyValueW(HKEY_CURRENT_USER, settingsKey, name, REG_DWORD, &value, sizeof(value));
+}
+static constexpr int seekSteps[] = {1, 2, 5, 10, 15, 30, 60};
+static int seekStep() {
+    return seekSteps[preference(L"SeekStep", 2, _countof(seekSteps)-1)];
+}
+static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM) {
+    static const wchar_t* checks[] = {L"Autoplay", L"AutoMute", L"CoverArt", L"DisplayAspect"};
+    static const wchar_t* names[] = {L"Click", L"DoubleClick", L"MiddleClick", L"Wheel", L"SeekStep"};
+    static const DWORD defaults[] = {1, 0, 3, 1, 2};
+    if (msg == WM_INITDIALOG) {
+        for (int i = 0; i < 4; ++i)
+            CheckDlgButton(dialog,201+i,preference(checks[i],i == 0,1) ? BST_CHECKED : BST_UNCHECKED);
+        for (int i = 0; i < 5; ++i) {
+            HWND combo = GetDlgItem(dialog,211+i);
+            auto add = [combo](LPCWSTR name) {
+                SendMessageW(combo,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name));
+            };
+            if (i < 3) {
+                for (auto choice : {L"None",L"Play / pause",L"Fullscreen",L"Mute / unmute",
+                                    L"Seek backward",L"Seek forward",L"Stop",L"Replay"}) add(choice);
+            } else if (i == 3) {
+                for (auto choice : {L"None",L"Seek",L"Volume",L"Seek (reverse)"}) add(choice);
+            } else {
+                for (int seconds : seekSteps) add(std::to_wstring(seconds).c_str());
+            }
+            auto count = static_cast<DWORD>(SendMessageW(combo,CB_GETCOUNT,0,0));
+            SendMessageW(combo,CB_SETCURSEL,preference(names[i],defaults[i],count-1),0);
+        }
+        return TRUE;
+    }
+    if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
+        for (int i = 0; i < 4; ++i)
+            savePreference(checks[i],IsDlgButtonChecked(dialog,201+i) == BST_CHECKED);
+        for (int i = 0; i < 5; ++i) {
+            LRESULT selected = SendDlgItemMessageW(dialog,211+i,CB_GETCURSEL,0,0);
+            if (selected != CB_ERR) savePreference(names[i],static_cast<DWORD>(selected));
+        }
+        DestroyWindow(dialog);
+        return TRUE;
+    }
+    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
+        DestroyWindow(dialog);
+        return TRUE;
+    }
+    return FALSE;
 }
 enum { StartTimer = 1, RefreshTimer, PlayId = 101, MuteId, SeekId, VolumeId, StatusId, RepeatId, PreviousId, NextId, AutoplayId, StopId, RestartId, SpeedId, FullscreenId, FirstRateId };
 
@@ -96,6 +143,20 @@ struct Pane {
     bool showFilename{};
     int wheelRemainder{};
     LONG volumeLevel = preference(L"Volume",65,100), muted = preference(L"Mute",0,1);
+    void mouseAction(DWORD action) {
+        if (!session) return;
+        switch (action) {
+        case 1: SendMessageW(wnd,WM_COMMAND,PlayId,0); break;
+        case 2: toggleFullscreen(); break;
+        case 3: SendMessageW(wnd,WM_COMMAND,MuteId,0); break;
+        case 4: case 5:
+            if (readValue(session->seekable))
+                InterlockedExchangeAdd(&session->wheelSeconds,action == 4 ? -seekStep() : seekStep());
+            break;
+        case 6: SendMessageW(wnd,WM_COMMAND,StopId,0); break;
+        case 7: SendMessageW(wnd,WM_COMMAND,RestartId,0); break;
+        }
+    }
     void wheel(WPARAM wp, LPARAM lp) {
         RECT bounds{};
         POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -103,12 +164,21 @@ struct Pane {
         RECT timeline{};
         GetWindowRect(seek,&timeline);
         if ((!PtInRect(&bounds,point) && !PtInRect(&timeline,point)) ||
-            !session || !readValue(session->seekable) || dragging || hostHasMouseCapture()) return;
+            !session || dragging || hostHasMouseCapture()) return;
         if (readValue(session->state) != Playing && readValue(session->state) != Paused) return;
         wheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
         const int steps = wheelRemainder / WHEEL_DELTA;
         wheelRemainder %= WHEEL_DELTA;
-        if (steps) InterlockedExchangeAdd(&session->wheelSeconds, 5 * steps);
+        if (!steps) return;
+        DWORD action = preference(L"Wheel",1,3);
+        if (action == 2) {
+            volumeLevel = std::clamp(volumeLevel + 5 * steps, 0L, 100L);
+            SendMessageW(volume,TBM_SETPOS,TRUE,volumeLevel);
+            setValue(session->volume,volumeLevel);
+            savePreference(L"Volume",volumeLevel);
+        } else if (action && readValue(session->seekable)) {
+            InterlockedExchangeAdd(&session->wheelSeconds, seekStep() * (action == 3 ? -steps : steps));
+        }
     }
     void registerLock(const wchar_t* file) {
         DVPNMREGISTERFORCLOSE note{};
@@ -123,6 +193,7 @@ struct Pane {
         hideHover();
         KillTimer(wnd, StartTimer);
         KillTimer(wnd, RefreshTimer);
+        KillTimer(wnd, ClickTimer);
         // Each selection owns a job. Closing it cancels even a hung codec without
         // calling libvlc_stop on the file manager's UI thread.
         if (job) { CloseHandle(job); job = nullptr; }
@@ -168,6 +239,7 @@ struct Pane {
         exe.resize(exe.find_last_of(L'\\') + 1);
         exe += L"OpusVlcPlayer.exe";
         std::wstring cmd = L"\"" + exe + L"\" \"" + name + L"\" rate-v1";
+        if (preference(L"CoverArt",0,1) && mediaKind(path.c_str()) == MediaKind::Audio) cmd += L" cover";
         STARTUPINFOW si{sizeof(si)};
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
@@ -297,7 +369,16 @@ struct Pane {
         if ((msg == WM_KEYDOWN || msg == WM_KEYUP) && p->shortcut(msg,wp,lp)) return 0;
         if (w == p->surface) {
             POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
-            if (msg == WM_LBUTTONDOWN) {
+            if (msg == WM_MBUTTONUP) {
+                p->mouseAction(preference(L"MiddleClick",3,7));
+                return 0;
+            }
+            if (msg == WM_LBUTTONDBLCLK && preference(L"DoubleClick",0,7)) {
+                KillTimer(p->wnd,ClickTimer);
+                p->mouseAction(preference(L"DoubleClick",0,7));
+                return 0;
+            }
+            if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
                 SetFocus(w);
                 p->surfaceClick = true;
                 p->clickOrigin = point;
@@ -314,7 +395,10 @@ struct Pane {
                 const bool toggle = p->surfaceClick && PtInRect(&bounds,point) && p->session &&
                     (readValue(p->session->state) == Playing || readValue(p->session->state) == Paused);
                 ReleaseCapture();
-                if (toggle) SendMessageW(p->wnd,WM_COMMAND,PlayId,0);
+                if (toggle) {
+                    if (preference(L"DoubleClick",0,7)) SetTimer(p->wnd,ClickTimer,GetDoubleClickTime(),nullptr);
+                    else p->mouseAction(preference(L"Click",1,7));
+                }
                 return 0;
             }
         }
@@ -547,7 +631,7 @@ struct Pane {
         EnableWindow(stopButton,TRUE);
         startPaused = !replayFile && !preference(L"Autoplay",1,1);
         volumeLevel = preference(L"Volume",65,100);
-        muted = preference(L"Mute",0,1);
+        muted = preference(L"AutoMute",0,1) || preference(L"Mute",0,1);
         SendMessageW(volume,TBM_SETPOS,TRUE,volumeLevel);
         caption(mute,muted ? L"Unmute" : L"Mute");
         SendMessageW(seek, TBM_SETPOS, TRUE, 0);
@@ -676,7 +760,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case DVPLUGINMSG_GETIMAGEINFOW:
         if (lp && !p->path.empty()) {
             auto info = reinterpret_cast<LPVIEWERPLUGINFILEINFOW>(lp);
-            info->dwFlags = DVPFIF_CanReturnViewer;
+            info->dwFlags = DVPFIF_CanReturnViewer | DVPFIF_CanReturnFileInfo;
             info->wMajorType = static_cast<WORD>(mediaType(p->path.c_str())); return TRUE;
         }
         return FALSE;
@@ -688,6 +772,11 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         caption(p->status,L""); EnableWindow(p->play,FALSE); EnableWindow(p->seek,FALSE); return TRUE;
     case DVPLUGINMSG_PREVENTAUTOSIZE: return TRUE;
     case WM_TIMER:
+        if (wp == ClickTimer) {
+            KillTimer(w,ClickTimer);
+            p->mouseAction(preference(L"Click",1,7));
+            return 0;
+        }
         if (wp == StartTimer) {
             if (p->stopped || p->path.empty() || p->hostHasMouseCapture()) return 0;
             KillTimer(w,StartTimer);
@@ -782,22 +871,43 @@ BOOL WINAPI DllMain(HINSTANCE handle, DWORD reason, LPVOID) {
 }
 EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
-    info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoFileInformation | DVPFIF_NoProperties;
-    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = 2;
+    info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoProperties |
+                    DVPFIF_CanConfigure | DVPFIF_ProvideFileInfo;
+    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = 3;
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"Local media preview using VLC 3.x");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"Local VLC playback and media file information");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;
 }
 EXPORT BOOL DVP_IdentifyFileW(HWND, LPWSTR path, LPVIEWERPLUGINFILEINFOW info, HANDLE abort) {
     int type = mediaType(path);
-    if (!info || type < 0 || (info->dwFlags & (DVPFIF_Thumbnail|DVPFIF_WantFileInfo)) ||
+    if (!info || type < 0 || (info->dwFlags & DVPFIF_Thumbnail) ||
         (abort && WaitForSingleObject(abort,0) == WAIT_OBJECT_0)) return FALSE;
-    info->dwFlags = DVPFIF_CanReturnViewer; info->wMajorType = static_cast<WORD>(type);
+    info->dwFlags = DVPFIF_CanReturnViewer | DVPFIF_CanReturnFileInfo;
+    info->wMajorType = static_cast<WORD>(type);
     return TRUE;
+}
+EXPORT BOOL DVP_GetFileInfoFileW(HWND, LPWSTR path, LPVIEWERPLUGINFILEINFOW, LPDVPFILEINFOHEADER header, HANDLE abort) {
+    try {
+        return header && mediaType(path) == static_cast<int>(header->uiMajorType) &&
+               readMetadata(module, path, header, abort);
+    } catch (...) {
+        return FALSE;
+    }
+}
+EXPORT LONG DVP_SetMetaData(LPCWSTR path, LPDVPSETMETADATA data) {
+    try {
+        if (mediaType(path) < 0 || !data) return S_FALSE;
+        return writeMetadata(path, data);
+    } catch (...) {
+        return E_FAIL;
+    }
+}
+EXPORT HWND DVP_Configure(HWND parent, HWND, DWORD) {
+    return CreateDialogW(module,MAKEINTRESOURCEW(101),parent,settingsProc);
 }
 EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD) {
     if (!parent || !r) return nullptr;
@@ -810,5 +920,9 @@ EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD) {
     return CreateWindowExW(0,windowClass,L"VLC Media Viewer",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
                            r->left,r->top,r->right-r->left,r->bottom-r->top,parent,nullptr,module,nullptr);
 }
-EXPORT void DVP_Uninit() { UnregisterClassW(fullscreenClass,module); UnregisterClassW(windowClass,module); }
+EXPORT void DVP_Uninit() {
+    releaseMetadata();
+    UnregisterClassW(fullscreenClass,module);
+    UnregisterClassW(windowClass,module);
+}
 

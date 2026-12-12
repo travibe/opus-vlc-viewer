@@ -1,0 +1,25 @@
+#include <windows.h>
+101 DIALOGEX 0, 0, 263, 210
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE
+CAPTION "VLC Media Viewer"
+FONT 9, "Segoe UI"
+BEGIN
+    GROUPBOX "Playback", -1, 7, 4, 249, 61
+    AUTOCHECKBOX "&Autoplay new files", 201, 16, 16, 115, 12
+    AUTOCHECKBOX "Always start &muted", 202, 136, 16, 114, 12
+    AUTOCHECKBOX "Show album &art when available", 203, 16, 31, 226, 12
+    AUTOCHECKBOX "Adjust reported dimensions for non-square pi&xels", 204, 16, 46, 230, 12
+    GROUPBOX "Mouse controls", -1, 7, 70, 249, 109
+    LTEXT "&Click", -1, 16, 86, 75, 10
+    COMBOBOX 211, 95, 83, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "&Double-click", -1, 16, 104, 75, 10
+    COMBOBOX 212, 95, 101, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Middle &button", -1, 16, 122, 75, 10
+    COMBOBOX 213, 95, 119, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Mouse &wheel", -1, 16, 140, 75, 10
+    COMBOBOX 214, 95, 137, 151, 85, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "S&eek step (seconds)", -1, 16, 158, 77, 10
+    COMBOBOX 215, 95, 155, 151, 95, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    DEFPUSHBUTTON "OK", IDOK, 146, 187, 52, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 204, 187, 52, 16
+END

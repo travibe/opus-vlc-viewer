@@ -8,6 +8,9 @@
 #include <string>
 #include <algorithm>
 #include <memory>
+#include <wrl/client.h>
+#include <xmllite.h>
+#include <vector>
 #include <vlc/libvlc.h>
 #include <vlc/libvlc_media.h>
 #include <vlc/libvlc_renderer_discoverer.h>
@@ -154,18 +157,100 @@ static void nextFolderFile(Session& s) {
     if (complete && !first.empty())
         StringCchCopyW(s.nextPath,_countof(s.nextPath),(folder + (next.empty() ? first : next)).c_str());
 }
-static void play(Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate) {
+// Ask Windows for artwork in the disposable helper, never on the Opus UI thread.
+static bool showCover(Session& s, PreviewFrames& frames, LPCWSTR file) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IShellItemImageFactory> factory;
+    if (FAILED(SHCreateItemFromParsingName(file,nullptr,IID_PPV_ARGS(&factory)))) return false;
+    HBITMAP bitmap{};
+    if (FAILED(factory->GetImage({PreviewHeight,PreviewHeight},SIIGBF_THUMBNAILONLY,&bitmap)) || !bitmap)
+        return false;
+    BITMAP image{};
+    bool ok = false;
+    if (GetObjectW(bitmap,sizeof(image),&image) && image.bmWidth > 0 && image.bmHeight > 0 &&
+        image.bmWidth <= LONG(PreviewWidth) && image.bmHeight <= LONG(PreviewHeight)) {
+        auto& slot = frames.slots[0];
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = image.bmWidth;
+        info.bmiHeader.biHeight = -image.bmHeight;
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        HDC dc = CreateCompatibleDC(nullptr);
+        if (dc && GetDIBits(dc,bitmap,0,image.bmHeight,slot.pixels,&info,DIB_RGB_COLORS) == image.bmHeight) {
+            slot.width = image.bmWidth;
+            slot.height = image.bmHeight;
+            slot.pitch = 4 * slot.width;
+            setValue(frames.displayAspectMillionths,-1);
+            setValue(frames.latest,1);
+            InvalidateRect(reinterpret_cast<HWND>(s.surface),nullptr,FALSE);
+            ok = true;
+        }
+        if (dc) DeleteDC(dc);
+    }
+    DeleteObject(bitmap);
+    return ok;
+}
+// ASX is a playlist. Accept local media references and ignore URLs, nested lists
+// and embedded player commands. Resolving entries stays in the disposable helper.
+static std::vector<std::wstring> localEntries(LPCWSTR path) {
+    using Microsoft::WRL::ComPtr;
+    if (_wcsicmp(PathFindExtensionW(path),L".asx")) return {path};
+    ComPtr<IStream> input;
+    if (FAILED(SHCreateStreamOnFileEx(path,STGM_READ | STGM_SHARE_DENY_NONE,0,FALSE,nullptr,&input))) return {};
+    STATSTG stat{};
+    if (FAILED(input->Stat(&stat,STATFLAG_NONAME)) || stat.cbSize.QuadPart > 1024 * 1024) return {};
+    ComPtr<IXmlReader> reader;
+    if (FAILED(CreateXmlReader(IID_PPV_ARGS(&reader),nullptr)) ||
+        FAILED(reader->SetProperty(XmlReaderProperty_DtdProcessing,DtdProcessing_Prohibit)) ||
+        FAILED(reader->SetInput(input.Get()))) return {};
+    const std::wstring dir(path,PathFindFileNameW(path)-path);
+    std::vector<std::wstring> items;
+    XmlNodeType type{};
+    bool needRef = false;
+    while (reader->Read(&type) == S_OK && items.size() < 1024) {
+        if (type != XmlNodeType_Element) continue;
+        LPCWSTR name{};
+        if (FAILED(reader->GetLocalName(&name,nullptr))) continue;
+        if (!_wcsicmp(name,L"entry")) needRef = true;
+        if (!needRef || _wcsicmp(name,L"ref")) continue;
+        while (reader->MoveToNextAttribute() == S_OK) {
+            LPCWSTR key{}, href{};
+            if (FAILED(reader->GetLocalName(&key,nullptr)) || _wcsicmp(key,L"href") ||
+                FAILED(reader->GetValue(&href,nullptr)) || !*href) continue;
+            std::wstring file(href);
+            std::replace(file.begin(),file.end(),L'/',L'\\');
+            if (file.front() == L'\\' || file.find(L':') != std::wstring::npos) continue;
+            file = dir + file;
+            if (mediaKind(file.c_str()) == MediaKind::Unknown ||
+                !_wcsicmp(PathFindExtensionW(file.c_str()),L".asx")) continue;
+            DWORD attrs = GetFileAttributesW(file.c_str());
+            if (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            items.push_back(file);
+            needRef = false;
+            break;
+        }
+        reader->MoveToElement();
+    }
+    return items;
+}
+
+static void play(Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate,bool preferCover,
+                 LPCWSTR file,bool hasNext) {
     Vlc vlc;
     if (!vlc.load()) { setValue(s.state, RuntimeError); return; }
-    const bool spectrum = frames && mediaKind(s.path) == MediaKind::Audio;
+    const bool audio = frames && mediaKind(file) == MediaKind::Audio;
+    const bool cover = audio && preferCover && showCover(s,*frames,file);
+    const bool spectrum = audio && !cover;
     const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact", "--no-metadata-network-access",
                              "--audio-visual=visual"};
     auto instance = vlc.fn_new(static_cast<int>(std::size(options)) - (spectrum ? 0 : 1), options);
     if (!instance) { setValue(s.state, RuntimeError); return; }
-    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.path, -1, nullptr, 0, nullptr, nullptr);
+    int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1, nullptr, 0, nullptr, nullptr);
     std::string path(bytes, '\0');
-    if (bytes) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, s.path, -1, path.data(), bytes, nullptr, nullptr);
+    if (bytes) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1, path.data(), bytes, nullptr, nullptr);
     auto media = bytes ? vlc.fn_media_new_path(instance, path.c_str()) : nullptr;
+    if (media && cover) vlc.fn_media_add_option(media,":no-video");
     if (media && readValue(s.pause)) vlc.fn_media_add_option(media,":start-paused");
     auto player = media ? vlc.fn_media_player_new_from_media(media) : nullptr;
     VideoTarget target{reinterpret_cast<HWND>(s.surface),frames};
@@ -191,12 +276,15 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat,bool suppo
                     // Do not repeatedly reopen them when a repeat mode is selected.
                     const bool completed = state == libvlc_Ended && (vlc.fn_media_player_get_length(player) > 0 ||
                         vlc.fn_media_player_get_time(player) > 0 || readValue(s.frames) || readValue(s.audioBuffers));
-                    if (completed && supportsRepeat && readValue(s.repeatMode) == RepeatFolder) nextFolderFile(s);
-                    setValue(s.state, completed ? Finished : MediaError);
+                    if (hasNext) setValue(s.state,Opening);
+                    else {
+                        if (completed && supportsRepeat && readValue(s.repeatMode) == RepeatFolder) nextFolderFile(s);
+                        setValue(s.state, completed ? Finished : MediaError);
+                    }
                     break;
                 }
                 if (state == libvlc_Playing || state == libvlc_Paused) {
-                    if (frames && !spectrum && GetTickCount64() >= nextAspectCheck) {
+                    if (frames && !audio && GetTickCount64() >= nextAspectCheck) {
                         LONG aspect=trackDisplayAspect(vlc,media,player);
                         if (readValue(frames->displayAspectMillionths) != aspect) {
                             setValue(frames->displayAspectMillionths,aspect);
@@ -266,7 +354,8 @@ static void play(Session& s,PreviewFrames* frames,bool supportsRepeat,bool suppo
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     int argc{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
-    const bool supportsRate = argc == 3 && !wcscmp(args[2],L"rate-v1");
+    const bool preferCover = argc == 4 && !wcscmp(args[3],L"cover");
+    const bool supportsRate = (argc == 3 || preferCover) && !wcscmp(args[2],L"rate-v1");
     HANDLE mapping = (argc == 2 || supportsRate) ? OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, args[1]) : nullptr;
     std::wstring frameName = mapping ? std::wstring(args[1])+L"-frames" : L"";
     LocalFree(args);
@@ -278,7 +367,23 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     if (!s) { CloseHandle(mapping); return 3; }
     HANDLE fm = OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ,FALSE,frameName.c_str());
     auto frames = fm ? static_cast<PreviewFrames*>(MapViewOfFile(fm,FILE_MAP_ALL_ACCESS,0,0,sizeof(PreviewFrames))) : nullptr;
-    play(*s,frames,supportsRepeat,supportsRate);
+    HRESULT com = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+    auto entries = localEntries(s->path);
+    if (entries.empty()) setValue(s->state,MediaError);
+    for (size_t i=0; i<entries.size(); ++i) {
+        if (i) {
+            if (readValue(s->state) != Opening) break;
+            if (frames) {
+                setValue(frames->latest,0);
+                setValue(frames->displayAspectMillionths,0);
+            }
+            setValue(s->frames,0);
+            setValue(s->audioBuffers,0);
+            setValue(s->seekable,0);
+        }
+        play(*s,frames,supportsRepeat,supportsRate,preferCover && SUCCEEDED(com),entries[i].c_str(),i+1<entries.size());
+    }
+    if (SUCCEEDED(com)) CoUninitialize();
     if (frames) UnmapViewOfFile(frames);
     if (fm) CloseHandle(fm);
     UnmapViewOfFile(s);
