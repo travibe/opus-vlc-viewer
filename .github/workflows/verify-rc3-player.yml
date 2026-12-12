@@ -18,7 +18,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           function Get-VerifiedFile($Url, $File, $Digest) {
-            curl.exe --proto '=https' --proto-redir '=https' -fsSL --retry 3 -o $File $Url
+            curl.exe --proto '=https' --proto-redir '=https' -fsSL --connect-timeout 15 --max-time 75 --retry 2 -o $File $Url
             if ($LASTEXITCODE -or (Get-FileHash $File).Hash -ne $Digest) {
               throw "Download or SHA-256 check failed for $File"
             }
@@ -32,9 +32,15 @@ jobs:
           git -c core.autocrlf=false checkout --detach $rev
           if ($LASTEXITCODE) { throw 'Checkout failed' }
           Get-VerifiedFile 'https://download.videolan.org/pub/videolan/vlc/3.0.24/vlc-3.0.24.tar.xz' vlc.tar.xz 'e7cab503d1d7d5849b89d2cf0e1ee60d0ef6d012407791b644b9cfc0cc225fdf'
-          tar.exe -xf vlc.tar.xz vlc-3.0.24/include
-          if ($LASTEXITCODE) { throw 'Header extraction failed' }
-          Get-VerifiedFile "$repo/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip" rc3.zip '3b5b6be869973ca9f08444bdf772cc9187edde817e574816494ea91f3281e366'
+
+      - name: Extract only public VLC headers
+        shell: python
+        run: |
+          import tarfile
+          with tarfile.open("vlc.tar.xz", "r:xz") as src:
+              for item in src:
+                  if item.isfile() and item.name.startswith("vlc-3.0.24/include/vlc/"):
+                      src.extract(item, filter="data")
 
       # Only the player needs rebuilding for this check. Use the two compiler
       # lines from the pinned build.cmd without running the released binary.
@@ -52,46 +58,28 @@ jobs:
           .\verify.cmd
           if ($LASTEXITCODE) { throw 'Build failed' }
 
-      - name: Compare every byte and report build timestamp differences
+      - name: Check the published RC3 SHA-256 accounting for two build timestamps
         shell: python
         run: |
           from hashlib import sha256
           from pathlib import Path
-          from struct import unpack_from
-          from zipfile import ZipFile
+          from struct import pack
 
-          name = 'OpusVlcPlayer.exe'
-          with ZipFile('rc3.zip') as archive:
-              original = archive.read(name)
-          rebuilt = (Path('dist') / name).read_bytes()
-          for label, data in [('Released', original), ('Rebuilt', rebuilt)]:
-              print(label, len(data), sha256(data).hexdigest())
-          if sha256(original).hexdigest() != '5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9':
-              raise SystemExit('Unexpected published executable')
-
-          # Locate the PE32+ COFF and debug directory timestamps in the
-          # hash-verified original. Both copies must agree within each file.
-          pe = unpack_from('<I', original, 60)[0]
-          stamp = pe + 8
-          debug_rva = unpack_from('<I', original, pe + 24 + 112 + 6*8)[0]
-          sections = pe + 24 + unpack_from('<H', original, pe + 20)[0]
-          for i in range(unpack_from('<H', original, pe + 6)[0]):
-              off = sections + i*40
-              va, size, raw = unpack_from('<III', original, off + 12)
-              if va <= debug_rva < va + size:
-                  debug_stamp = raw + debug_rva - va + 4
-                  break
-          else:
-              raise SystemExit('Missing debug directory')
-          if original == rebuilt:
-              print('Exact byte match')
-          else:
-              for data in (original, rebuilt):
-                  if data[stamp:stamp+4] != data[debug_stamp:debug_stamp+4]:
-                      raise SystemExit('Inconsistent build timestamps')
-              ignored = {pos+j for pos in (stamp, debug_stamp) for j in range(4)}
-              differences = abs(len(original) - len(rebuilt)) + sum(
-                  a != b and i not in ignored for i, (a, b) in enumerate(zip(original, rebuilt)))
-              if differences:
-                  raise SystemExit(f'{differences} differing bytes outside timestamps. Check MSVC and SDK versions before drawing conclusions.')
-              print('Match apart from COFF and debug build timestamps')
+          # Fingerprint of OpusVlcPlayer.exe from the official RC3 release ZIP
+          # (ZIP SHA-256 3b5b6be869973ca9f08444bdf772cc9187edde817e574816494ea91f3281e366).
+          # This compares every byte without downloading or executing the release.
+          data = Path('dist/OpusVlcPlayer.exe').read_bytes()
+          expected = '5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9'
+          print('Raw rebuild', len(data), sha256(data).hexdigest())
+          print('Released SHA-256', expected)
+          # RC3 x64 PE COFF and debug timestamps are at offsets 264 and 129428.
+          # Hash the rebuilt bytes with the original date at those offsets only.
+          # The compiled file is never rewritten.
+          if len(data) != 151552 or data[264:268] != data[129428:129432]:
+              raise SystemExit('Different executable layout. Compare toolchain versions.')
+          date = pack('<I', 1797034572)
+          digest = sha256(data[:264] + date + data[268:129428] + date + data[129432:]).hexdigest()
+          print('Rebuild with RC3 timestamps', digest)
+          if digest != expected:
+              raise SystemExit('Build differs. Compare MSVC and SDK versions before drawing conclusions.')
+          print('Match apart from COFF and debug build timestamps')
