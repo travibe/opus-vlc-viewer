@@ -61,12 +61,12 @@ jobs:
           .\verify.cmd
           if ($LASTEXITCODE) { throw 'Build failed' }
 
-      - name: Check the published RC3 SHA-256 accounting for two build timestamps
+      - name: Compare RC3 code and data, then verify MSVC build records separately
         shell: python
         run: |
           from hashlib import sha256
           from pathlib import Path
-          from struct import pack
+          from struct import unpack_from
 
           # Fingerprint of OpusVlcPlayer.exe from the official RC3 release ZIP
           # (ZIP SHA-256 3b5b6be869973ca9f08444bdf772cc9187edde817e574816494ea91f3281e366).
@@ -75,14 +75,33 @@ jobs:
           expected = '5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9'
           print('Raw rebuild', len(data), sha256(data).hexdigest())
           print('Released SHA-256', expected)
-          # RC3 x64 PE COFF and debug timestamps are at offsets 264 and 129428.
-          # Hash the rebuilt bytes with the original date at those offsets only.
-          # The compiled file is never rewritten.
-          if len(data) != 151552 or data[264:268] != data[129428:129432]:
-              raise SystemExit('Different executable layout. Compare toolchain versions.')
-          date = pack('<I', 1797034572)
-          digest = sha256(data[:264] + date + data[268:129428] + date + data[129432:]).hexdigest()
-          print('Rebuild with RC3 timestamps', digest)
-          if digest != expected:
-              raise SystemExit('Build differs. Compare MSVC and SDK versions before drawing conclusions.')
-          print('Match apart from COFF and debug build timestamps')
+          # Read-only comparison for this fixed RC3 layout. Anyone with the
+          # original EXE can check the same digest using these four slices.
+          # Compare ALL bytes except the 104-byte MSVC tool records and two
+          # four-byte build times. Check the contents of those fields below.
+          if len(data) != 151552:
+              raise SystemExit('Different executable size. Compare toolchain versions.')
+          digest = sha256(data[:128] + data[232:264] + data[268:129428] + data[129432:]).hexdigest()
+          print('SHA-256 excluding build records and dates', digest)
+          print('Machine code section SHA-256', sha256(data[1024:85504]).hexdigest())
+          if digest != '99c86d90a1816790f2d5391537be5dc090bf1ecbf2c46e5d2f76293e5b77a2ae':
+              raise SystemExit('Differences outside the build records and timestamps')
+          if data[264:268] != data[129428:129432] or data[224:228] != b'Rich':
+              raise SystemExit('Unexpected build metadata format')
+          # The last two records identify the C++ compiler and linker.
+          # The hosted VS 2022 image has a later servicing build than RC3.
+          key = unpack_from('<I', data, 228)[0]
+          records = [word ^ key for word in unpack_from('<24I', data, 128)]
+          print('Decoded MSVC build records', [hex(x) for x in records])
+          release = [0x536e6144,0,0,0,0x103784b,7,0x105784b,141,0x104784b,10,
+                     0x1038987,10,0x1048987,16,0x1058987,48,0x101784b,15,
+                     0x10000,117,0x105899d,1,0x102899d,1]
+          for index in (20, 22):
+              print('Build number, release / runner', release[index] & 65535, records[index] & 65535)
+              if records[index] & 65535 not in (35229,35230):
+                  raise SystemExit('Unexpected compiler or linker build')
+              if records[index] >> 16 != release[index] >> 16:
+                  raise SystemExit('Tool ID changed')
+          if any(a != b for i,(a,b) in enumerate(zip(records,release)) if i not in (20,22)):
+              raise SystemExit('Other MSVC build records differ')
+          print('Program code and data match RC3. This is not a malware verdict or a raw file hash match.')
