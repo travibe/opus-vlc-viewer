@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <map>
+#include <tuple>
+#include <deque>
 #include <mutex>
 #include <shared_mutex>
 #include <string>
@@ -67,25 +70,81 @@ bool cancelled(HANDLE abort) {
     return abort && WaitForSingleObject(abort, 0) == WAIT_OBJECT_0;
 }
 
+// Cache only the values read, never caller buffers, decoder objects or open files.
+// Short-lived results serve consecutive column and tooltip queries. Reopen first
+// to enforce access checks and distinguish edits, replacement and cancellation.
+struct Facts {
+    DWORD counts[4]{};
+    std::map<std::tuple<Stream,size_t,wstring>,wstring> fields;
+    size_t chars{};
+    bool cacheable = true;
+};
+struct Recent {
+    wstring path;
+    BY_HANDLE_FILE_INFORMATION stamp;
+    DWORD headerSize;
+    ULONGLONG tick;
+    std::shared_ptr<const Facts> facts;
+
+    bool matches(LPCWSTR file, const BY_HANDLE_FILE_INFORMATION& s, DWORD size) const {
+        return size == headerSize && stamp.dwVolumeSerialNumber == s.dwVolumeSerialNumber &&
+            stamp.nFileIndexHigh == s.nFileIndexHigh && stamp.nFileIndexLow == s.nFileIndexLow &&
+            stamp.nFileSizeLow == s.nFileSizeLow && stamp.nFileSizeHigh == s.nFileSizeHigh &&
+            !CompareFileTime(&stamp.ftLastWriteTime,&s.ftLastWriteTime) && path == file;
+    }
+};
+std::mutex recentLock;
+std::deque<Recent> recent;
+
 struct Probe {
-    std::unique_ptr<void, decltype(api.destroy)> handle{api.create(), api.destroy};
+    std::unique_ptr<void, decltype(api.destroy)> handle{nullptr, api.destroy};
+    std::shared_ptr<Facts> fresh;
+    std::shared_ptr<const Facts> facts;
+    BY_HANDLE_FILE_INFORMATION stamp{};
+    bool reusable{};
+
+    void remember(LPCWSTR path, DWORD size) const {
+        if (!fresh || !reusable || !fresh->cacheable) return;
+        std::lock_guard lock(recentLock);
+        if (recent.size() >= 32) recent.pop_front();
+        recent.push_back({path,stamp,size,GetTickCount64(),facts});
+    }
 
     // Feed only this file. No playlist references, companion files or network lookups.
     // Bound the scan and check for Opus cancelling between each pair of reads.
-    bool scan(LPCWSTR path, HANDLE abort) const {
-        DWORD attrs = GetFileAttributesW(path);
-        if (!handle || attrs == INVALID_FILE_ATTRIBUTES ||
-            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE |
-                      FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))) return false;
+    bool scan(LPCWSTR path, HANDLE abort, DWORD headerSize) {
+        if (cancelled(abort)) return false;
         HANDLE raw = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
         if (raw == INVALID_HANDLE_VALUE) return false;
         std::unique_ptr<void, decltype(&CloseHandle)> file(raw, CloseHandle);
         LARGE_INTEGER size{};
-        if (GetFileType(raw) != FILE_TYPE_DISK || !GetFileSizeEx(raw, &size) || size.QuadPart <= 0) return false;
+        if (GetFileType(raw) != FILE_TYPE_DISK || cancelled(abort)) return false;
+        if (GetFileInformationByHandle(raw,&stamp)) {
+            size.LowPart = stamp.nFileSizeLow;
+            size.HighPart = stamp.nFileSizeHigh;
+            reusable = (stamp.nFileIndexLow || stamp.nFileIndexHigh) &&
+                       (stamp.ftLastWriteTime.dwLowDateTime || stamp.ftLastWriteTime.dwHighDateTime);
+        } else if (!GetFileSizeEx(raw,&size)) return false;
+        if (size.QuadPart <= 0 || cancelled(abort)) return false;
+        if (reusable) {
+            std::lock_guard lock(recentLock);
+            const auto now = GetTickCount64();
+            while (!recent.empty() && now-recent.front().tick > 5000) recent.pop_front();
+            for (auto it=recent.rbegin(); it!=recent.rend(); ++it) {
+                if (!it->matches(path,stamp,headerSize)) continue;
+                facts = it->facts;
+                return true;
+            }
+        }
+        handle.reset(api.create());
+        if (!handle) return false;
         void* h = handle.get();
         api.option(h, L"Internet", L"No");
-        api.option(h, L"ParseSpeed", L"0.3");
+        // MP4 carries sample tables. Avoid scanning extra payload for common
+        // column requests. Keep the deeper probe for transport streams and MKV.
+        auto ext = wcsrchr(path,L'.');
+        api.option(h, L"ParseSpeed", ext && !_wcsicmp(ext,L".mp4") ? L"0.1" : L"0.3");
         api.init(h, size.QuadPart, 0);
         std::vector<BYTE> buffer(64 * 1024);
         for (unsigned i = 0; i < 128; ++i) {
@@ -101,15 +160,27 @@ struct Probe {
             if (!SetFilePointerEx(raw, offset, nullptr, FILE_BEGIN)) return false;
             api.init(h, size.QuadPart, pos);
         }
+        if (cancelled(abort)) return false;
         api.finish(h);
+        fresh = std::make_shared<Facts>();
+        facts = fresh;
+        for (int i=0; i<4; ++i) fresh->counts[i] = static_cast<DWORD>(api.count(h,i,SIZE_MAX));
         return !cancelled(abort) && (streams(Video) || streams(Audio));
     }
     DWORD streams(Stream kind) const {
-        return static_cast<DWORD>(api.count(handle.get(), kind, SIZE_MAX));
+        return facts->counts[kind];
     }
     wstring get(Stream kind, LPCWSTR key, size_t index = 0) const {
+        auto field = std::make_tuple(kind,index,wstring(key));
+        const auto it = facts->fields.find(field);
+        if (it != facts->fields.end()) return it->second;
+        if (!fresh) return {};
         LPCWSTR s = api.get(handle.get(), kind, index, key, 1, 0);
-        return s ? s : L"";
+        wstring value = s ? s : L"";
+        fresh->chars += value.size();
+        if (fresh->chars > 16384 || fresh->fields.size() >= 160) fresh->cacheable = false;
+        if (fresh->cacheable && !value.empty()) fresh->fields.emplace(std::move(field),value);
+        return value;
     }
     wstring tag(LPCWSTR name, LPCWSTR fallback = nullptr) const {
         auto value = get(General, name);
@@ -118,6 +189,18 @@ struct Probe {
     DWORD number(Stream kind, LPCWSTR key) const {
         auto value = get(kind, key);
         return value.empty() || value.front() == L'-' ? 0 : wcstoul(value.c_str(), nullptr, 10);
+    }
+    DWORD total(LPCWSTR key, LPCWSTR position) const {
+        DWORD n = number(General,key);
+        if (n) return n;
+        // Vorbis comments and ASF may store "number/total" in one field.
+        const auto value = get(General,position);
+        wchar_t* end{};
+        wcstoul(value.c_str(), &end, 10);
+        if (end == value.c_str() || *end != L'/') return 0;
+        const wchar_t* digits = end+1;
+        n = wcstoul(digits, &end, 10);
+        return end != digits && !*end && n <= INT_MAX ? n : 0;
     }
     double decimal(Stream kind, LPCWSTR key) const {
         auto value = get(kind, key);
@@ -185,6 +268,7 @@ void music(const Probe& p, DVPFILEINFOMUSICW& m) {
     m.iTrackNum = p.number(General, L"Track/Position");
     m.iYear = p.number(General, L"Recorded_Date");
     if (!m.iYear) m.iYear = p.number(General, L"Released_Date");
+    if (!m.iYear) m.iYear = p.number(General, L"date");
     if (p.get(Audio, L"BitRate_Mode") == L"VBR") m.dwMusicFlags |= DVPMusicFlag_VBR;
     if (p.get(Audio, L"Format_Settings_Mode") == L"Joint stereo") m.dwMusicFlags |= DVPMusicFlag_JointStereo;
     if (!p.get(Audio, L"Encryption").empty()) m.dwMusicFlags |= DVPMusicFlag_Protected;
@@ -200,9 +284,9 @@ void music(const Probe& p, DVPFILEINFOMUSICW& m) {
     FIELD(m, Encoder, p.tag(L"Encoded_Application", L"Encoded_Library"));
     if (m.hdr.cbSize >= DVPFILEINFOMUSICW_V4_SIZE) m.dwBPM = p.number(General, L"BPM");
     if (m.hdr.cbSize >= DVPFILEINFOMUSICW_V5_SIZE) {
-        m.iTrackTotal = p.number(General, L"Track/Position_Total");
+        m.iTrackTotal = p.total(L"Track/Position_Total", L"Track/Position");
         m.iDiscNum = p.number(General, L"Part/Position");
-        m.iDiscTotal = p.number(General, L"Part/Position_Total");
+        m.iDiscTotal = p.total(L"Part/Position_Total", L"Part/Position");
         m.dwFOURCC = fourcc(p.get(Audio, L"CodecID"));
         FIELD(m, AlbumArtist, p.tag(L"Album/Performer"));
         FIELD(m, Copyright, p.tag(L"Copyright"));
@@ -220,12 +304,22 @@ void music(const Probe& p, DVPFILEINFOMUSICW& m) {
 void movie(const Probe& p, DVPFILEINFOMOVIEW& m) {
     m.szVideoSize = {LONG(p.number(Video, L"Width")), LONG(p.number(Video, L"Height"))};
     m.ptAspectRatio = {m.szVideoSize.cx, m.szVideoSize.cy};
-    DWORD adjust{}, bytes = sizeof(adjust);
-    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\OpusVlcViewer", L"DisplayAspect",
-                     RRF_RT_REG_DWORD, nullptr, &adjust, &bytes) == ERROR_SUCCESS && adjust) {
-        double ratio = p.decimal(Video, L"DisplayAspectRatio");
-        if (ratio > 0 && ratio < 100 && m.szVideoSize.cy > 0 && m.szVideoSize.cy < 100000)
-            m.ptAspectRatio.x = m.szVideoSize.cx = LONG(std::round(ratio * m.szVideoSize.cy));
+    const double pixel = p.decimal(Video, L"PixelAspectRatio");
+    const double ratio = p.decimal(Video, L"DisplayAspectRatio");
+    if (ratio > 0 && ratio < 100 && m.szVideoSize.cy > 0 && m.szVideoSize.cy < 100000) {
+        // Display shape is independent of the option to report adjusted dimensions.
+        if (pixel > 0 && pixel != 1.0) {
+            const auto shape = p.get(Video,L"DisplayAspectRatio/String");
+            LONG x{}, y{};
+            if (swscanf_s(shape.c_str(),L"%ld:%ld",&x,&y) == 2 && x > 0 && y > 0 &&
+                std::abs(double(x)/y - ratio) < 0.001)
+                m.ptAspectRatio = {x,y};
+            else m.ptAspectRatio = {LONG(std::round(ratio * 10000)),10000};
+        }
+        DWORD adjust{}, bytes = sizeof(adjust);
+        if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\OpusVlcViewer", L"DisplayAspect",
+                         RRF_RT_REG_DWORD, nullptr, &adjust, &bytes) == ERROR_SUCCESS && adjust)
+            m.szVideoSize.cx = LONG(std::round(ratio * m.szVideoSize.cy));
     }
     m.iNumBits = p.number(Video, L"BitDepth");
     m.dwDuration = p.duration();
@@ -248,7 +342,9 @@ void movie(const Probe& p, DVPFILEINFOMOVIEW& m) {
         FIELD(m, Title, p.tag(L"Title", L"Movie"));
         FIELD(m, Subtitle, p.tag(L"Subtitle"));
         FIELD(m, Artist, p.tag(L"Performer", L"Actor"));
-        FIELD(m, Year, p.tag(L"Recorded_Date", L"Released_Date").substr(0,4));
+        auto year = p.tag(L"Recorded_Date", L"Released_Date");
+        if (year.empty()) year = p.tag(L"date");
+        FIELD(m, Year, year.substr(0,4));
         FIELD(m, Genre, p.tag(L"Genre"));
         FIELD(m, Director, p.tag(L"Director"));
         FIELD(m, Producer, p.tag(L"Producer"));
@@ -263,7 +359,7 @@ void movie(const Probe& p, DVPFILEINFOMOVIEW& m) {
         FIELD(m, Mood, p.tag(L"Mood"));
         FIELD(m, PartOfSet, p.tag(L"Part/Position"));
         FIELD(m, BPM, p.tag(L"BPM"));
-        FIELD(m, Keywords, p.tag(L"Keywords"));
+        FIELD(m, Keywords, p.tag(L"Keywords", L"WM/Category"));
         FIELD(m, Comment, p.tag(L"Comment", L"Description"));
         m.dwFOURCCVideo = fourcc(p.get(Video, L"CodecID"));
         m.dwFOURCCAudio = fourcc(p.get(Audio, L"CodecID"));
@@ -346,6 +442,12 @@ bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HAND
     const bool sound = header->uiMajorType == DVPMajorType_Sound;
     if (!sound && header->uiMajorType != DVPMajorType_Movie) return false;
     if (header->cbSize < (sound ? DVPFILEINFOMUSICW_V1_SIZE : DVPFILEINFOMOVIEW_V1_SIZE)) return false;
+    // Reject unavailable files before initializing MediaInfo. A failed probe must
+    // not start another attributes request after Opus has cancelled a selection.
+    const DWORD attrs = GetFileAttributesW(path);
+    if (cancelled(abort) || attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE |
+                  FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))) return false;
     std::shared_lock lock(libraryLock);
     if (!api.library) {
         lock.unlock();
@@ -357,20 +459,20 @@ bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HAND
         if (!api.library) return false;
     }
     Probe probe;
-    if (!probe.scan(path, abort)) {
-        DWORD attrs = GetFileAttributesW(path);
-        if (sound || cancelled(abort) || attrs == INVALID_FILE_ATTRIBUTES ||
-            (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_OFFLINE |
-                      FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))) return false;
+    if (!probe.scan(path, abort, header->cbSize)) {
+        if (sound || cancelled(abort)) return false;
         return recordedTv(path, *reinterpret_cast<DVPFILEINFOMOVIEW*>(header), abort);
     }
     if (sound) music(probe, *reinterpret_cast<DVPFILEINFOMUSICW*>(header));
     else movie(probe, *reinterpret_cast<DVPFILEINFOMOVIEW*>(header));
-    return !cancelled(abort);
+    if (cancelled(abort)) return false;
+    probe.remember(path,header->cbSize);
+    return true;
 }
 
 void releaseMetadata() {
     std::unique_lock lock(libraryLock);
+    recent.clear();
     if (api.library) FreeLibrary(api.library);
     api = {};
 }

@@ -1,0 +1,32 @@
+name: Build and check RC4
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - name: Fetch the selected public revision
+        shell: pwsh
+        run: |
+          git init -q .
+          git fetch -q --depth=1 "https://github.com/$env:GITHUB_REPOSITORY.git" $env:GITHUB_SHA
+          if ($LASTEXITCODE -or (git rev-parse FETCH_HEAD) -ne $env:GITHUB_SHA) { throw 'Wrong source revision' }
+          git -c core.autocrlf=false checkout --detach $env:GITHUB_SHA
+          if ($LASTEXITCODE) { throw 'Checkout failed' }
+      - name: Verify inputs, build both binaries, check exports, test the clock and validate the ZIP
+        shell: pwsh
+        run: ./tools/verify-build.ps1
+      - name: Save the candidate for review
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: RC4-review
+          path: |
+            package/*.zip
+            package/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 7

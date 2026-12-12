@@ -5,4 +5,4 @@
 
 bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HANDLE abort);
 void releaseMetadata();
-LONG writeMetadata(LPCWSTR path, LPDVPSETMETADATA data);
+

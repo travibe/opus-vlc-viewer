@@ -13,14 +13,35 @@ import tempfile
 import shutil
 import sys
 import time
-import tkinter as tk
 import uuid
 import winreg
 
+if not __debug__:
+    raise RuntimeError("Run this assertion-based test without python -O")
+import tkinter as tk
+
 ROOT = Path(__file__).resolve().parents[1]
-video, second, audio = [Path(arg).resolve() for arg in sys.argv[1:4]]
+if len(sys.argv) not in (4, 5):
+    raise SystemExit("Pass a generated MP4, a second video and a FLAC")
+scratch_dir = tempfile.TemporaryDirectory()
+def copy_sample(index, source):
+    dest = Path(scratch_dir.name) / (str(index) + "-" + source.name)
+    shutil.copyfile(source, dest)
+    return dest
+video, second, audio = [copy_sample(i, Path(arg)) for i, arg in enumerate(sys.argv[1:4])]
 restart_check = len(sys.argv) == 5
-test_key = sys.argv[4] if restart_check else "Software\\OpusVlcViewerTest-" + uuid.uuid4().hex
+test_id = uuid.UUID(hex=sys.argv[4]).hex if restart_check else uuid.uuid4().hex
+test_key = "Software\\OpusVlcViewerTest-" + test_id
+# The pane reads preferences as soon as it is created.
+test_hive = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, test_key, access=winreg.KEY_ALL_ACCESS)
+override = C.windll.advapi32.RegOverridePredefKey
+override.argtypes = [W.HKEY, W.HKEY]
+error = override(W.HKEY(winreg.HKEY_CURRENT_USER), W.HKEY(int(test_hive)))
+if error:
+    raise C.WinError(error)
+if not restart_check:
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\OpusVlcViewer") as prefs:
+        winreg.SetValueEx(prefs, "Volume", 0, winreg.REG_DWORD, 0)
 root = tk.Tk()
 root.title("VLC viewer local playback test")
 root.geometry("680x400")
@@ -41,11 +62,16 @@ assert pane, "SDK viewer window creation failed"
 send = user.SendMessageW
 get = lambda n: user.GetDlgItem(pane, n)
 base = 0x8000 + 0xf00
+class Tracks(C.Structure):
+    _fields_ = [(n, W.LONG) for n in ("count","active","request")] + [("ids", W.LONG * 32)]
+
 class Session(C.Structure):
     _fields_ = [("surface", C.c_uint64), ("path", C.c_wchar * 32768)] + [
         (s, W.LONG) for s in "state position seconds duration seekTo pause volume mute frames lostFrames audioBuffers seekable".split()
     ] + [(s, W.LONG) for s in ("wheelSeconds", "repeatMode")] + [
-        ("nextPath", C.c_wchar * 32768), ("ratePercent", W.LONG), ("appliedRate", W.LONG)]
+        ("nextPath", C.c_wchar * 32768), ("ratePercent", W.LONG), ("appliedRate", W.LONG)
+    ] + [(s, W.LONG) for s in "vlcVersion rawSeconds lastSeekSeconds seekCount step".split()] + [
+        ("tracks", Tracks), ("subs", Tracks)]
 
 def wait(check, limit=8):
     end = time.monotonic() + limit
@@ -150,6 +176,83 @@ def check_repeat():
         load(video)
     print("Repeat folder played A, B, A; Repeat one restarted A twice; Repeat off finished", flush=True)
 
+def check_tooltips():
+    user.FindWindowExW.argtypes = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR]
+    user.FindWindowExW.restype = W.HWND
+    user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
+    def count():
+        tip, total, pid = None, 0, W.DWORD()
+        while True:
+            tip = user.FindWindowExW(None, tip, "tooltips_class32", None)
+            if not tip:
+                return total
+            user.GetWindowThreadProcessId(tip, C.byref(pid))
+            total += pid.value == os.getpid()
+    initial = count()
+    for _ in range(50):
+        other = dll.DVP_CreateViewer(root.winfo_id(), C.byref(W.RECT(0, 0, 680, 400)), 4)
+        assert other and count() == initial+1
+        assert user.DestroyWindow(other)
+    root.update()
+    assert count() == initial, "Pane tooltip leaked under the same host window"
+    print("50 pane lifetimes left no additional tooltip windows", flush=True)
+
+def check_short_media():
+    # A duration in the header doesn't prove that VLC played anything.
+    with tempfile.TemporaryDirectory() as folder:
+        clip = Path(folder) / "frame.mp4"
+        tone = Path(folder) / "short.flac"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        "sine=frequency=220:sample_rate=44100", "-t", "0.04", str(tone)], check=True)
+        load(tone)
+        wait(lambda: text_of(get(105)) == "Finished")
+        tone.unlink()
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                        "testsrc2=size=320x180:rate=25", "-frames:v", "1", "-an", "-c:v",
+                        "mpeg4", "-movflags", "+faststart", str(clip)], check=True)
+        load(clip)
+        wait(lambda: text_of(get(105)) == "Finished")
+        data = clip.read_bytes()
+        assert data.index(b"moov") < data.index(b"mdat")
+        damaged = Path(folder) / "header.mp4"
+        damaged.write_bytes(data[:data.index(b"mdat")+4])
+        clip.unlink()
+        for mode in ("Repeat folder", "Repeat one"):
+            click(106)
+            assert text_of(get(106)) == mode
+            load(damaged)
+            wait(lambda: text_of(get(105)) == "VLC could not play this file")
+            assert not helper_names()
+        click(106)
+        assert text_of(get(106)) == "Repeat off"
+    print("40 ms FLAC and one-frame video finished, header-only MP4 stopped in both repeat modes", flush=True)
+
+def check_asx():
+    with tempfile.TemporaryDirectory() as folder:
+        shutil.copyfile(video, Path(folder) / "one.mp4")
+        child = Path(folder) / "media"
+        child.mkdir()
+        shutil.copyfile(video, child / "one.mp4")
+        playlist = child / "test.asx"
+        entry = '<entry><ref href="./one.mp4"/></entry>'
+        for xml in ("<other>"+entry+"</other>", "<asx>"+entry,
+                    '<asx><entry></entry><ref href="one.mp4"/></asx>',
+                    '<asx><entry><ref href="test.asx"/></entry></asx>',
+                    '<asx><entry><ref href="../one.mp4"/></entry></asx>',
+                    '<asx><entry><ref href=".. /one.mp4"/></entry></asx>'):
+            playlist.write_text(xml, encoding="utf-8")
+            load(playlist)
+            wait(lambda: text_of(get(105)) == "VLC could not play this file")
+        playlist.write_text("<asx>"+entry+entry+"</asx>", encoding="utf-8")
+        mapping, current = start(playlist)
+        wait(lambda: current.frames >= 5)
+        seek_gesture(.95)
+        wait(lambda: current.position > 800)
+        wait(lambda: current.state == 1 and current.position < 200 and current.frames >= 3)
+        click(110)
+        assert not helper_names()
+    print("Malformed ASX rejected and both valid local entries played", flush=True)
+
 def check_navigation():
     # Act as the Opus parent. A real button click must request the host's file action.
     class Header(C.Structure):
@@ -178,7 +281,7 @@ def check_navigation():
     finally:
         controls.RemoveWindowSubclass(parent, host, 1)
 
-def seek_gesture(fraction, drag_to=None):
+def seek_gesture(fraction, drag_to=None, paused_session=None):
     bar = get(103)
     bounds = W.RECT()
     user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
@@ -191,6 +294,13 @@ def seek_gesture(fraction, drag_to=None):
         x = channel.left + half_thumb + f * (channel.right - channel.left - 2 * half_thumb)
         return (bounds.bottom // 2 << 16) | round(x)
     send(bar, 0x201, 1, point(fraction))  # WM_LBUTTONDOWN
+    if paused_session is not None:
+        # Hold across several helper polls. The old handler already sought on
+        # mouse-down, then repeated the seek on release.
+        before = paused_session.position
+        until = time.monotonic() + .18
+        wait(lambda: time.monotonic() >= until)
+        assert abs(paused_session.position - before) < 10 and paused_session.seekTo == -1
     if drag_to is not None:
         send(bar, 0x200, 1, point(drag_to))  # WM_MOUSEMOVE
     send(bar, 0x202, 0, point(fraction if drag_to is None else drag_to))
@@ -269,6 +379,15 @@ def check_rc_controls(s):
     user.SetFocus(root.winfo_id())
     send(pane, 0x100, ord("M"), 0)
     assert not s.mute
+    # A focused native control must receive its own keys, even when the host
+    # checks viewer accelerators before dispatching the message.
+    for control, vk in ((get(102), 0x20), (get(104), 0x27)):
+        user.SetFocus(control)
+        send(control, 0x100, vk, 0)
+        send(control, 0x101, vk, 1 << 30)
+    assert s.mute and s.volume == 1 and s.state == 2 and not s.wheelSeconds
+    slide(104, 0)
+    click(102)
     user.SetFocus(s.surface)
     def key(vk):
         send(s.surface, 0x100, vk, 0)
@@ -325,15 +444,19 @@ def check_rc_controls(s):
     key(ord("F"))
     assert user.GetParent(s.surface) != pane
     # Let VLC resync after the paused seek before measuring its steady playback rate.
-    wait(lambda: s.position > paused_pos+100)
+    wait(lambda: s.position > paused_pos+100, limit=3)
     initial, started = s.position, time.monotonic()
-    wait(lambda: time.monotonic() >= started+2)
+    # Compare two VLC clock updates. A fixed sampling deadline can fall just
+    # before the next update and mismeasure fast playback on short clips.
+    wait(lambda: (s.position-initial)*s.duration >= 3600, limit=3)
     measured = (s.position-initial)*s.duration/(1000*(time.monotonic()-started))
-    assert 1.55 < measured < 2.45, f"2x playback measured {measured:.2f}x"
+    assert 1.55 < measured < 2.45, (measured, initial, s.position, s.duration, s.state)
+    print(f"Fullscreen playback measured {measured:.2f}x", flush=True)
     send(fullscreen_button, 0xf5, 0, 0)
     assert user.GetParent(s.surface) == pane and s.state == 1
     send(speed, 0xf5, 0, 0)
     wait(lambda: s.appliedRate == 100)
+    user.SetFocus(s.surface)
     key(0x20)
     wait(lambda: s.state == 2)
     print("Focus-scoped keys, hover time, elapsed/remaining, six rates, 2x clock and same-session fullscreen passed", flush=True)
@@ -368,12 +491,95 @@ def check_wheel(s):
     wait(lambda: s.state == 2)
     print("Wheel seek passed while playing and paused, including bursts, partial notches, start clamp and outside-pane input", flush=True)
 
-# Redirect just this test host's HKCU lookups so tests never overwrite user preferences.
-test_hive = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, test_key, access=winreg.KEY_ALL_ACCESS)
-override = C.windll.advapi32.RegOverridePredefKey
-override.argtypes = [W.HKEY, W.HKEY]
-assert override(W.HKEY(winreg.HKEY_CURRENT_USER), W.HKEY(int(test_hive))) == 0
+def check_caption_pixels(s):
+    # Use a black video with frequent white cues. A selected VLC track alone
+    # does not prove that the overlay reached the shared preview.
+    with mmap.mmap(-1,32+3*(32+960*544*4),tagname=helper_names()[0].decode()+"-frames",
+                   access=mmap.ACCESS_READ) as pictures:
+        def bright():
+            slot=struct.unpack_from("<i",pictures)[0]-1
+            assert 0<=slot<3
+            start=32+slot*(32+960*544*4)
+            _,width,height,pitch=struct.unpack_from("<IIII",pictures,start)
+            return sum(x>160 for row in range(height)
+                       for x in pictures[start+32+row*pitch:start+32+row*pitch+4*width:4])
+        send(pane,0x111,233,0)
+        wait(lambda: s.subs.active==s.subs.ids[1] and bright()>25,5)
+        send(pane,0x111,232,0)
+        wait(lambda: s.subs.active==-1 and bright()==0,3)
+        time.sleep(.4)
+        assert bright()==0
+        print("Subtitle text appeared on the black preview and cleared",flush=True)
+
+def check_tracks(clip):
+    # Optional generated MKV with two audio tracks and one subtitle stream.
+    import threading
+    scratch=copy_sample(9,Path(clip))
+    sidecar=Path(clip).with_suffix(".srt")
+    if sidecar.is_file():
+        shutil.copyfile(sidecar,scratch.with_suffix(".srt"))
+    m, s = start(scratch)
+    wait(lambda: s.tracks.count >= 2 and s.subs.count >= 2 and s.frames > 0)
+    print("Track counts",s.tracks.count,s.subs.count,flush=True)
+    if os.getenv("OPUS_VLC_BLACK_VIDEO"):
+        check_caption_pixels(s)
+        return
+    target = int(s.tracks.active == s.tracks.ids[0])
+    send(pane,0x111,200+target,0)
+    wait(lambda: s.tracks.active == s.tracks.ids[target])
+    send(pane,0x111,233,0)
+    wait(lambda: s.subs.active == s.subs.ids[1])
+    send(pane,0x111,232,0)
+    wait(lambda: s.subs.active == -1)
+    send(pane,0x111,171,0)
+    wait(lambda: s.state == 2 and s.step == 0)
+    # libVLC pauses its aggregate statistics during single-frame stepping.
+    # Inspect the shared preview itself, after allowing the pause to settle.
+    pictures = mmap.mmap(-1,32+3*(32+960*544*4),tagname=helper_names()[0].decode()+"-frames",access=mmap.ACCESS_READ)
+    def frame():
+        index = struct.unpack_from("<i",pictures)[0]-1
+        assert 0 <= index < 3
+        offset=32+index*(32+960*544*4)
+        _,w,h,pitch=struct.unpack_from("<IIII",pictures,offset)
+        return hash(pictures[offset+32:offset+32+h*pitch])
+    time.sleep(.28)
+    before=frame()
+    send(pane,0x111,171,0)
+    wait(lambda: frame()!=before and s.state == 2,2)
+    pictures.close()
+    seek_gesture(.5)
+    wait(lambda: s.seekCount == 1)
+    print("After paused seek",s.seekCount,s.duration,s.seconds,s.rawSeconds,s.lastSeekSeconds,flush=True)
+    click(101)
+    wait(lambda: s.state == 1 and 5 <= s.rawSeconds <= 7,3)
+    assert 5 <= s.lastSeekSeconds <= 7
+    snapshot = []
+    user.FindWindowW.argtypes = [W.LPCWSTR,W.LPCWSTR]
+    user.FindWindowW.restype = W.HWND
+    user.PostMessageW.argtypes = [W.HWND,W.UINT,W.WPARAM,W.LPARAM]
+    def inspect():
+        for _ in range(160):
+            dialog = user.FindWindowW("#32770","VLC Media Viewer diagnostics")
+            if dialog:
+                buf = C.create_unicode_buffer(2048)
+                send(user.GetDlgItem(dialog,301),13,len(buf),C.addressof(buf))
+                snapshot.append(buf.value)
+                user.PostMessageW(dialog,0x10,0,0)
+                return
+            time.sleep(.025)
+    reader = threading.Thread(target=inspect)
+    reader.start()
+    send(pane,0x111,170,0)
+    reader.join()
+    assert snapshot and "RC4" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
+    print(snapshot[0],flush=True)
+    print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
+
 try:
+    if os.getenv("OPUS_VLC_TRACK_TEST"):
+        check_tracks(os.environ["OPUS_VLC_TRACK_TEST"])
+        sys.exit(0)
     if restart_check:
         mapping, s = start(video, 2)
         assert s.volume == 24 and s.mute == 1 and s.seconds == 0
@@ -386,6 +592,7 @@ try:
         assert user.GetParent(s2.surface) != pane
         print("Fresh host restored playback preferences; closing pane during fullscreen audio", flush=True)
         sys.exit(0)
+    check_tooltips()
     check_spectrum()
     mapping, s = start(video)
     picture_click(s)
@@ -427,7 +634,7 @@ try:
     check_toolbar_width(220)
     check_navigation()
     print("Next and Previous buttons sent the corresponding Opus viewer actions", flush=True)
-    seek_gesture(.75)
+    seek_gesture(.75, paused_session=s)
     wait(lambda: s.state == 2 and 720 <= s.position <= 780)
     print(f"Paused click at 75% landed at {s.position / 10:.1f}%", flush=True)
     check_toolbar_width(680)
@@ -477,6 +684,8 @@ try:
     assert not helper_names(), "Stop during loading started a helper"
     print("Stop while playing, paused and opening passed; Play restarted the same file at the beginning", flush=True)
     check_repeat()
+    check_short_media()
+    check_asx()
     with tempfile.TemporaryDirectory() as folder:
         bad = Path(folder) / "damaged.mp4"
         bad.write_bytes(b"damaged local test fixture")
@@ -503,12 +712,14 @@ try:
     wait(lambda: s3.audioBuffers > 0)
     print(f"FLAC: {s3.audioBuffers} played audio buffers", flush=True)
     send(pane, 0x111, 109, 0)  # Autoplay menu command
-    subprocess.run([sys.executable, __file__, str(video), str(second), str(audio), test_key], check=True)
+    subprocess.run([sys.executable, __file__, str(video), str(second), str(audio), test_id], check=True)
 finally:
     user.DestroyWindow(pane)
     root.destroy()
     dll.DVP_Uninit()
-    assert override(W.HKEY(winreg.HKEY_CURRENT_USER), None) == 0
+    error = override(W.HKEY(winreg.HKEY_CURRENT_USER), None)
+    if error:
+        raise C.WinError(error)
     test_hive.Close()
     if not restart_check:
         for suffix in ("\\Software\\OpusVlcViewer", "\\Software", ""):
@@ -516,6 +727,7 @@ finally:
                 winreg.DeleteKey(winreg.HKEY_CURRENT_USER, test_key + suffix)
             except FileNotFoundError:
                 pass
+    scratch_dir.cleanup()
 assert not helper_names(), "helper still present after closing pane"
 print("Helper exited when viewer closed", flush=True)
 

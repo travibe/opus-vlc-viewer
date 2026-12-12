@@ -1,0 +1,21 @@
+VLC Media Viewer for Directory Opus 1.0 RC4 (Windows x64)
+
+Install Directory Opus 13 x64 and VLC 3.x x64 in their standard locations.
+Finish file operations and exit Opus completely before upgrading.
+Keep a backup of an older installation outside the Viewers folder.
+
+Copy OpusVlcViewer.dll, OpusVlcPlayer.exe and the entire OpusVlc folder
+together into the Viewers folder inside your Directory Opus installation.
+Start Opus. Under Settings > Preferences > Viewer > Plugins, enable
+VLC Media Viewer above Video & Audio. Video & Audio can stay disabled.
+Keep other thumbnail and audio-tag providers enabled.
+
+Open the viewer pane and select local audio or video. Right-click Play
+for tracks, subtitles, frame stepping and Playback diagnostics. Press E
+with video focused to step one frame. Review reports before sharing.
+Use Configure to change click actions, wheel step, autoplay or album art.
+
+The viewer reads metadata. Other providers handle changes to tags.
+Use copies for testing edits. Some formats and tags have limited support.
+To remove, exit Opus, remove only these plugin files, then reopen Opus.
+To roll back, restore the matching DLL, EXE and OpusVlc folder together.

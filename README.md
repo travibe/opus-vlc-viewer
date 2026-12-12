@@ -3,9 +3,9 @@
 [![Latest release, including release candidates](https://img.shields.io/github/v/release/travibe/opus-vlc-viewer?include_prereleases&sort=semver&label=latest%20release&color=9b4b14)](https://github.com/travibe/opus-vlc-viewer/releases)
 [![ZIP downloads across all releases](https://img.shields.io/github/downloads/travibe/opus-vlc-viewer/total?label=ZIP%20downloads&color=27756C)](https://github.com/travibe/opus-vlc-viewer/releases)
 
-**Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. With RC3 you can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
+**Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. With RC4 you can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-**[Download 1.0 RC3 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.3.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
+**[Download 1.0 RC4 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.4.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
@@ -19,9 +19,9 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 ## Install or upgrade
 
-You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC3 is a release candidate tested on one PC.
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC4 is a release candidate tested on one PC. Some antivirus engines flagged the previous RC3 helper, which I submitted for review. [Read the RC4 security notes and verify the ZIP](downloads/v1.0.0-rc.4.md#testing-and-limits).
 
-1. [Download the RC3 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.3/OpusVlcViewer-1.0.0-rc.3-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+1. [Download the RC4 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
 2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
 3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
 4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
@@ -44,6 +44,9 @@ You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](ht
 | Go through a folder | Use **Previous**, **Stop** or **Next**. The repeat button cycles through off, folder and one file. |
 | Change speed | Click **1×** to choose a speed from 0.5× to 2×. Click the new speed to reset it. |
 | Mute or go fullscreen | Press **M** to mute or **F** for fullscreen. **Esc** returns to the same playback session. |
+| Switch audio or subtitles | Right-click Play or the picture and choose a numbered track. Place a matching SRT beside the video before opening it for external subtitles. |
+| Advance one frame | Press **E** to pause and step forward. |
+| Check a playback problem | Right-click Play and choose **Playback diagnostics**. Review the snapshot before copying it. Nothing is sent automatically. |
 
 Keyboard shortcuts work when the viewer has focus. The preview prioritizes browsing performance and renders up to **960 × 540**, including in fullscreen. It preserves the display aspect ratio and rotation.
 
@@ -63,30 +66,32 @@ Looking for a movie with a Spanish audio track? In **Details** view, right-click
 
 *Test results from four generated files, laid out here for comparison. Your Opus columns and info tips depend on your layout, the file, its tags and the active providers.*
 
-RC3 uses MediaInfo to read local file details without starting playback. Windows property handlers support some metadata edits. Thumbnails and certain specialized columns come from Windows or other Opus providers. [See the available fields in RC3](downloads/v1.0.0-rc.3.md).
+RC4 uses MediaInfo to read local file details without starting playback. The viewer now reads metadata only. Opus and other providers handle edits. Test edits on copies, especially video titles and MP4 comments. Thumbnails and certain specialized columns come from Windows or other Opus providers. [See the available fields in RC3](downloads/v1.0.0-rc.3.md).
 
 ## File types and testing
 
-RC3 recognizes **38 extensions**, including all 29 in the stock configuration tested here. Playback depends on the codecs available in VLC.
+RC4 recognizes **38 extensions**, including all 29 in the stock configuration tested here. Playback depends on the codecs available in VLC.
 
 <details>
 <summary>Show all 38 extensions and format limitations</summary>
 
 3GP, AAC, AIFF, ASF, ASX, AVI, DIV, DIVX, DVR-MS, FLAC, FLV, M1V, M2TS, M2V, M4A, M4V, MKV, MLV, MOV, MP2V, MP3, MP4, MPA, MPE, MPEG, MPG, MPV2, OGG, OGV, OPUS, TS, VOB, WAV, WEBM, WM, WMA, WMV and WTV.
 
-XML ASX playlists can open local media entries with relative paths. Web links and nested playlists are skipped. WTV technical details were limited in testing. DVR-MS and MLV playback still need verification.
+XML ASX playlists can open local media entries with relative paths. Web links, nested playlists, parent traversal and paths through junctions are skipped. WTV technical details were limited in testing. DVR-MS and MLV playback still need verification.
 
 </details>
 
-## Help test RC3
+## Help test RC4
 
-If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
+If you see a seek problem, please mention the time you clicked and where playback actually landed. If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
 
 - [Share feedback, ask a question or suggest a feature](https://github.com/travibe/opus-vlc-viewer/discussions).
 - [Report a bug](https://github.com/travibe/opus-vlc-viewer/issues/new). Include your Opus and VLC versions, file type, codec if known, and what you were doing. Please leave private paths and personal media out of public reports.
 
 <details>
-<summary>Test history from RC3 back through the betas</summary>
+<summary>Test history from RC4 back through the betas</summary>
+
+RC4 passed nine live seeks across MP3, MP4 and MKV in Directory Opus 13.25.8 with VLC 3.0.24. A damaged MP4 stopped during repeat and the next MP3 played. The SDK host tests covered audio selection, rendered embedded and external captions, frame stepping and rapid switching.
 
 RC3 was checked on one PC with Directory Opus 13.25.8. With Video & Audio disabled, the MP4, MKV and MP3 hover tips and the Details columns displayed media information. An MP4 played in the viewer pane. SDK checks covered 38 extension registrations, cancellation, two audio languages, tagged music, a title edit on an MP4 copy, album artwork, playback controls and rapid selection. Comprehensive codec and file-variant testing remains open.
 
@@ -118,6 +123,8 @@ On one PC running Directory Opus 13.25.7, the installed Beta 3 viewer opened an 
 
 ## Roadmap
 
+Next up are everyday browsing performance, slower storage, language labels for tracks and testing on more display setups. Feedback from another PC would help confirm the seek changes.
+
 <details>
 <summary>Completed features by release</summary>
 
@@ -133,6 +140,8 @@ On one PC running Directory Opus 13.25.7, the installed Beta 3 viewer opened an 
 10. ~~Add fullscreen playback that returns to the same point in the viewer pane.~~ 1.0 RC1
 11. ~~Click to pause and show a live spectrum for music.~~ 1.0 RC2
 12. ~~Add media tooltips, columns, configurable mouse controls and optional album art.~~ 1.0 RC3
+13. ~~Add audio track selection, captions, single-frame advance and local diagnostics.~~ 1.0 RC4
+14. ~~Improve seek handling, repeat recovery and repeated metadata reads.~~ 1.0 RC4
 
 </details>
 
@@ -143,3 +152,5 @@ Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt 
 Use the Visual Studio 2022 x64 C++ build tools and a Windows SDK. Download the [Directory Opus plugin SDK](https://support.gpsoft.com.au/resources) and [VLC 3.0.24 headers from the source archive](https://download.videolan.org/pub/videolan/vlc/3.0.24/). Set `OPUS_SDK` to the extracted folder containing `headers` and `VLC_HEADERS` to the VLC include folder containing `vlc`.
 
 Extract the signed `MediaInfo.dll` from [MediaInfo 26.10 for Windows x64](https://mediaarea.net/download/binary/libmediainfo0/26.10/MediaInfo_DLL_26.10_Windows_x64_WithoutInstaller.zip). Save the [library license](https://raw.githubusercontent.com/MediaArea/MediaInfoLib/v26.10/License.html) as `MediaInfo-License.html` beside it. Set `MEDIAINFO_DIR` to their folder. Run `build.cmd` and use the files and subfolder in `dist`.
+
+For a fresh build with verified inputs, run **tools/verify-build.ps1** in PowerShell 7 with the Visual Studio 2022 C++ tools and Windows SDK 10.0.22621.0 installed. It checks dependency hashes, builds both binaries, verifies exports, tests the seek clock and creates a ZIP with SHA-256 checksums.

@@ -5,6 +5,11 @@
 // Each control value fits in one aligned LONG; never pass pointers between processes.
 enum Playback { Opening, Playing, Paused, Finished, MediaError, RuntimeError };
 enum RepeatMode { RepeatOff, RepeatFolder, RepeatOne };
+constexpr int TrackLimit = 32;
+struct TrackList {
+    volatile LONG count, active, request; // request = slot+1, zero means idle.
+    volatile LONG ids[TrackLimit];
+};
 struct Session {
     UINT64 surface;
     wchar_t path[32768];
@@ -13,6 +18,9 @@ struct Session {
     volatile LONG wheelSeconds, repeatMode;
     wchar_t nextPath[32768]; // Published by the helper before setting Finished.
     volatile LONG ratePercent, appliedRate; // RC1 extension, negotiated at helper startup.
+    // Only mapped in full when the viewer requests the RC4 protocol.
+    volatile LONG vlcVersion, rawSeconds, lastSeekSeconds, seekCount, step;
+    TrackList audioTracks, subtitles;
 };
 inline LONG readValue(volatile LONG& v) { return InterlockedCompareExchange(&v, 0, 0); }
 inline void setValue(volatile LONG& v, LONG n) { InterlockedExchange(&v, n); }

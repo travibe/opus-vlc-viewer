@@ -26,4 +26,18 @@ int main() {
     clock.request(10000, 20000);
     assert(clock.sample(12000, 21000, 200) == 12000);
     assert(clock.sample(18000, 21100, 200) == 12000);
+
+    // A paused seek, then 2x playback. Repeated reports of one old value
+    // must not move the thumb, but a new advancing clock must take over.
+    clock.request(5020, 30000);
+    clock.resume();
+    assert(clock.sample(7404, 30450, 200) == 5020);
+    assert(clock.sample(7404, 30500, 200) == 5020);
+    assert(clock.sample(7404, 30550, 200) == 5020);
+    assert(clock.sample(8154, 30800, 200) == 5020);
+    assert(clock.sample(8904, 31200, 200) == 8904);
+    clock.request(3000, 32000);
+    assert(clock.sample(8904, 32100) == 3000);
+    assert(clock.sample(9100, 32300) == 3000);
+    assert(clock.sample(9400, 32600) == 3000);
 }
