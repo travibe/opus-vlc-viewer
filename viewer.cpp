@@ -96,28 +96,6 @@ static LONG seekFraction(HWND bar,LONG x) {
     return right > left ? MulDiv(std::clamp(x,left,right)-left,1000,right-left) : 0;
 }
 
-static LRESULT CALLBACK seekBarProcedure(HWND bar, UINT msg, WPARAM wp, LPARAM lp,
-                                         UINT_PTR subclassId, DWORD_PTR) {
-    if (msg == WM_NCDESTROY) RemoveWindowSubclass(bar, seekBarProcedure, subclassId);
-    if (msg == WM_MOUSEWHEEL) return SendMessageW(GetParent(bar),msg,wp,lp);
-    if (msg == WM_LBUTTONDOWN) {
-        RECT thumb{};
-        SendMessageW(bar, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-        const POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
-        if (!PtInRect(&thumb, point)) {
-            // The thumb's center stops half a thumb short of each channel edge.
-            const LONG x = point.x;
-            const LONG position = seekFraction(bar,x);
-            SendMessageW(bar, TBM_SETPOS, TRUE, position);
-            // Let the native drag commit once on release. An extra seek here
-            // also jumps to the wrong frame before a drag reaches its target.
-            SendMessageW(bar, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
-            lp = MAKELPARAM((thumb.left + thumb.right) / 2, (thumb.top + thumb.bottom) / 2);
-        }
-    }
-    return DefSubclassProc(bar, msg, wp, lp);
-}
-
 enum { DiagnosticsId=170, StepId, AudioId=200, SubtitleId=AudioId+TrackLimit };
 
 static INT_PTR CALLBACK reportProc(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
@@ -191,6 +169,7 @@ struct Pane {
     std::wstring path;
     bool dragging{}, registered{}, surfaceClick{};
     POINT clickOrigin{};
+    unsigned pointerSeeks{};
     bool startPaused{};
     bool stopped{};
     RepeatMode repeat = RepeatOff;
@@ -216,14 +195,14 @@ struct Pane {
             if (requested>=0) swprintf_s(target,L"%ld s",requested);
             swprintf_s(details,L"VLC %s   |   Seekable %s   |   Speed %ld%%\r\n"
                 L"Duration %ld s   |   Display %ld s   |   VLC clock %ld s\r\n"
-                L"Seek requests %ld   |   Last target %s\r\n"
+                L"Bar releases %u   |   Seek requests %ld   |   Last target %s\r\n"
                 L"Frames shown %ld   |   Lost %ld   |   Audio buffers %ld\r\n",
                 vlc,readValue(session->seekable) ? L"yes" : L"no",readValue(session->appliedRate),
                 readValue(session->duration),readValue(session->seconds),readValue(session->rawSeconds),
-                readValue(session->seekCount),target,readValue(session->frames),readValue(session->lostFrames),
+                pointerSeeks,readValue(session->seekCount),target,readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0 RC4 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0 RC5 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext,state,details,seekStep());
         DialogBoxParamW(module,MAKEINTRESOURCEW(102),fullscreen ? fullscreen : wnd,reportProc,reinterpret_cast<LPARAM>(result));
     }
@@ -284,6 +263,8 @@ struct Pane {
     }
     void stop(bool waitForFile = false) {
         hideHover();
+        cancelSeek();
+        pointerSeeks = 0;
         KillTimer(wnd, StartTimer);
         KillTimer(wnd, RefreshTimer);
         KillTimer(wnd, ClickTimer);
@@ -383,6 +364,14 @@ struct Pane {
             }
         }
         return DefSubclassProc(w,msg,wp,lp);
+    }
+    void cancelSeek() {
+        dragging = false;
+        if (seek && GetCapture() == seek) ReleaseCapture();
+    }
+    void queueSeek(LONG position) {
+        setValue(session->wheelSeconds,0);
+        setValue(session->seekTo,position);
     }
     void hideHover() {
         if (hoverActive) SendMessageW(tips,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&hoverTool));
@@ -496,8 +485,35 @@ struct Pane {
             }
         }
         if (w == p->seek) {
+            if (msg == WM_MOUSEWHEEL) return SendMessageW(GetParent(w),msg,wp,lp);
+            // The native thumb keeps the grab offset and can ignore clicks inside
+            // its bounds. Use the hover time at the actual release point instead.
+            if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
+                p->hideHover();
+                if (!p->session || !IsWindowEnabled(w)) return 0;
+                SetFocus(w);
+                SetCapture(w);
+                p->dragging = GetCapture() == w;
+                if (p->dragging) SendMessageW(w,TBM_SETPOS,TRUE,seekFraction(w,GET_X_LPARAM(lp)));
+                return 0;
+            }
+            if (msg == WM_CAPTURECHANGED) p->dragging = false;
+            if (msg == WM_CANCELMODE || (msg == WM_ENABLE && !wp) || (msg == WM_SHOWWINDOW && !wp))
+                p->cancelSeek();
+            if (p->dragging && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
+                const LONG position = seekFraction(w,GET_X_LPARAM(lp));
+                SendMessageW(w,TBM_SETPOS,TRUE,position);
+                if (msg == WM_LBUTTONUP) {
+                    if (p->session && GetCapture() == w && IsWindowEnabled(w)) {
+                        ++p->pointerSeeks;
+                        p->queueSeek(position);
+                    }
+                    p->cancelSeek();
+                }
+                return 0;
+            }
             if (msg == WM_MOUSEMOVE) p->hoverAt({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
-            if (msg == WM_MOUSELEAVE || msg == WM_LBUTTONDOWN || msg == WM_SHOWWINDOW) p->hideHover();
+            if (msg == WM_MOUSELEAVE || msg == WM_SHOWWINDOW) p->hideHover();
         }
         if (msg == WM_NCDESTROY) RemoveWindowSubclass(w,inputProc,id);
         return DefSubclassProc(w,msg,wp,lp);
@@ -594,7 +610,6 @@ struct Pane {
         SendMessageW(volume, TBM_SETRANGE, FALSE, MAKELPARAM(0,100));
         SendMessageW(volume, TBM_SETPOS, TRUE, volumeLevel);
         return surface && previous && play && stopButton && nextFile && repeatButton && mute && seek && volume && status &&
-               SetWindowSubclass(seek, seekBarProcedure, 1, 0) &&
                SetWindowSubclass(surface,surfaceProc,1,reinterpret_cast<DWORD_PTR>(this));
     }
     void updateContrast() {
@@ -769,7 +784,7 @@ struct Pane {
             if (state <= Paused) {
                 DWORD exitCode{};
                 if (GetExitCodeProcess(process,&exitCode) && (exitCode==2 || exitCode==3))
-                    failure=L"Check that the viewer DLL and helper EXE are both RC4";
+                    failure=L"Check that the viewer DLL and helper EXE are both RC5";
                 state = MediaError;
                 setValue(session->state,state);
             }
@@ -798,9 +813,12 @@ struct Pane {
 
         EnableWindow(seek,live && readValue(session->seekable));
         caption(play,state == Finished ? L"Replay" : state == Paused ? L"Play" : L"Pause");
-        LONG position = readValue(session->position);
-        if (!dragging && GetCapture() != seek && position != SendMessageW(seek,TBM_GETPOS,0,0))
-            SendMessageW(seek,TBM_SETPOS,TRUE,position);
+        // The helper clears seekTo only after publishing the new position.
+        if (!dragging && GetCapture() != seek && (!live || readValue(session->seekTo) < 0)) {
+            LONG position = readValue(session->position);
+            if (position != SendMessageW(seek,TBM_GETPOS,0,0))
+                SendMessageW(seek,TBM_SETPOS,TRUE,position);
+        }
         if (live) {
             wchar_t buf[80];
             LONG now = readValue(session->seconds), duration = readValue(session->duration);
@@ -1021,13 +1039,10 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (LOWORD(wp) != TB_THUMBTRACK) savePreference(L"Volume",pos);
             if (p->session) setValue(p->session->volume,pos);
         } else if (slider == p->seek && p->session) {
-            p->dragging = LOWORD(wp) == TB_THUMBTRACK;
-            // ENDTRACK follows the actual position notification, including
-            // keyboard seeks. Replaying it can restart a pending decoder seek.
-            if (!p->dragging && LOWORD(wp) != TB_ENDTRACK) {
-                setValue(p->session->wheelSeconds,0);
-                setValue(p->session->seekTo,pos);
-            }
+            // Keep native keyboard and accessibility notifications. ENDTRACK
+            // repeats the previous position, and pointer input is handled above.
+            if (!p->dragging && LOWORD(wp) != TB_THUMBTRACK && LOWORD(wp) != TB_ENDTRACK)
+                p->queueSeek(pos);
         }
         return 0;
     }

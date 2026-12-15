@@ -571,12 +571,78 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "RC4" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "RC5" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)
     print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
 
+def check_seek_releases(path):
+    # Use the actual Windows trackbar and the player in the SDK host.
+    mapping, s = start(path)
+    bar = get(103)
+    wait(lambda: s.seekable and s.duration >= 10 and user.IsWindowEnabled(bar))
+    user.GetCapture.restype = W.HWND
+    click(101)
+    wait(lambda: s.state == 2)
+    for width in (220, 680):
+        check_toolbar_width(width)
+        thumb, channel = W.RECT(), W.RECT()
+        send(bar, 0x419, 0, C.addressof(thumb))
+        send(bar, 0x41A, 0, C.addressof(channel))
+        span = thumb.right - thumb.left
+        left, right = channel.left + span//2, channel.right - (span+1)//2
+        mid = (left+right)//2
+        def point(x):
+            return (12 << 16) | (x & 0xffff)
+        def gesture(down, up, message=0x201):
+            before = s.seekCount
+            send(bar, message, 1, point(down))
+            assert user.GetCapture() == bar
+            # The release itself may be the only update at the final location.
+            send(bar, 0x202, 0, point(up))
+            assert user.GetCapture() != bar
+            expected = round(1000*(min(right,max(left,up))-left)/(right-left))
+            # Force the race with the helper's next 50 ms poll.
+            send(pane, 0x113, 2, 0)
+            assert abs(send(bar, 0x400, 0, 0)-expected) <= 1, (width, expected, s.position)
+            wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
+            assert s.seekCount == before+1 and abs(s.position-expected) <= 2
+        gesture(mid, mid)
+        gesture(mid+3, mid+3)  # Inside the old thumb
+        gesture(mid, mid-2, 0x203)  # WM_LBUTTONDBLCLK
+        gesture(left, right-6)
+        gesture(mid, -10)
+        initial = s.seekCount
+        for cancel in (0x1f, None):
+            send(bar, 0x201, 1, point(mid))
+            if cancel is None:
+                user.ReleaseCapture()
+            else:
+                send(bar, cancel, 0, 0)
+            send(bar, 0x202, 0, point(mid))
+            assert user.GetCapture() != bar and s.seekTo == -1 and s.seekCount == initial
+        # Rapid jumps coalesce. The final release must win.
+        for x in (right-6, left+3, right-8, mid):
+            send(bar, 0x201, 1, point(x))
+            send(bar, 0x202, 0, point(x))
+        wait(lambda: s.seekTo == -1 and abs(s.position-500) <= 15, 2)
+    click(101)
+    wait(lambda: s.state == 1 and s.rawSeconds >= s.duration*.4)
+    for fraction in (.19, .77, .39, .70, .23, .52):
+        previous = s.seekCount
+        seek_gesture(fraction)
+        wait(lambda: s.seekTo == -1 and s.seekCount > previous, 2)
+        # Verify VLC's actual time, not just the displayed target.
+        wait(lambda: abs(s.rawSeconds - fraction*s.duration) <= 1.1, 3)
+        assert s.seekCount == previous+1 and abs(s.lastSeekSeconds - fraction*s.duration) <= 1.1
+    print(path.suffix, "passed both widths, clicks, drags, cancellation, bursts and 6 live VLC clock checks", flush=True)
+
+
 try:
+    if os.getenv("OPUS_VLC_SEEK_TEST"):
+        for sample in (video, second, audio):
+            check_seek_releases(sample)
+        sys.exit(0)
     if os.getenv("OPUS_VLC_TRACK_TEST"):
         check_tracks(os.environ["OPUS_VLC_TRACK_TEST"])
         sys.exit(0)

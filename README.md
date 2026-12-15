@@ -3,11 +3,13 @@
 [![Latest release, including release candidates](https://img.shields.io/github/v/release/travibe/opus-vlc-viewer?include_prereleases&sort=semver&label=latest%20release&color=9b4b14)](https://github.com/travibe/opus-vlc-viewer/releases)
 [![ZIP downloads across all releases](https://img.shields.io/github/downloads/travibe/opus-vlc-viewer/total?label=ZIP%20downloads&color=27756C)](https://github.com/travibe/opus-vlc-viewer/releases)
 
-**Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. With RC4 you can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
+**Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. You can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-**[Download 1.0 RC4 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.4.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
+**[Download 1.0 RC5 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.5/OpusVlcViewer-1.0.0-rc.5-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.5.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
-**New in RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
+**New in RC5.** Clicks and drags use the point where you release the mouse, even on the slider handle. The bar holds its position while the player processes the request. [Help test the fix for intermittent clicks](https://github.com/travibe/opus-vlc-viewer/issues/1).
+
+**From RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
 
 ## Antivirus review update · December 14, 2026
 
@@ -17,11 +19,11 @@ Microsoft classified the same file as “Not malware” and said it removed the 
 
 CrowdStrike is the third vendor I contacted about the original alerts. I sent them the requested sample information and the [automated analysis report](https://hybrid-analysis.com/sample/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9). That report flagged the file. I’m still waiting for CrowdStrike’s final response.
 
-The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Both vendors’ determinations apply only to the submitted RC3 helper.** RC4 uses a different executable. Both RC4 binaries are unsigned.
+The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Both vendors’ determinations apply only to the submitted RC3 helper.** RC4 and RC5 use different executables. The RC5 plugin and player are unsigned.
 
 [The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
 
-If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC4 ZIP checksum](downloads/v1.0.0-rc.4.md#download-verification).
+If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC5 ZIP checksum](downloads/v1.0.0-rc.5.md#download-verification).
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
@@ -35,9 +37,9 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 ## Install or upgrade
 
-You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC4 is a release candidate tested on one PC.
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC5 is a release candidate tested in an SDK host on one PC.
 
-1. [Download the RC4 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.4/OpusVlcViewer-1.0.0-rc.4-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+1. [Download the RC5 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.5/OpusVlcViewer-1.0.0-rc.5-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
 2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
 3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
 4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
@@ -82,11 +84,11 @@ Looking for a movie with a Spanish audio track? In **Details** view, right-click
 
 *Test results from four generated files, laid out here for comparison. Your Opus columns and info tips depend on your layout, the file, its tags and the active providers.*
 
-RC4 uses MediaInfo to read local file details without starting playback. The viewer now reads metadata only. Opus and other providers handle edits. Test edits on copies, especially video titles and MP4 comments. Thumbnails and certain specialized columns come from Windows or other Opus providers. [See the available fields in RC3](downloads/v1.0.0-rc.3.md).
+The viewer uses MediaInfo to read local file details without starting playback. Metadata access is read-only. Opus and other providers handle edits. Test edits on copies, especially video titles and MP4 comments. Thumbnails and certain specialized columns come from Windows or other Opus providers. [See the available fields in RC3](downloads/v1.0.0-rc.3.md).
 
 ## File types and testing
 
-RC4 recognizes **38 extensions**, including all 29 in the stock configuration tested here. Playback depends on the codecs available in VLC.
+The viewer recognizes **38 extensions**, including all 29 in the stock configuration tested here. Playback depends on the codecs available in VLC.
 
 <details>
 <summary>Show all 38 extensions and format limitations</summary>
@@ -97,7 +99,9 @@ XML ASX playlists can open local media entries with relative paths. Web links, n
 
 </details>
 
-## Help test RC4
+## Help test RC5
+
+If clicking misses, right-click Play or the picture, choose **Playback diagnostics** and review the text before sharing it on [issue #1](https://github.com/travibe/opus-vlc-viewer/issues/1). **Bar releases** counts completed pointer gestures. **Seek requests** includes other controls and can combine rapid clicks.
 
 If you see a seek problem, please mention the time you clicked and where playback actually landed. If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
 
@@ -105,7 +109,9 @@ If you see a seek problem, please mention the time you clicked and where playbac
 - [Report a bug](https://github.com/travibe/opus-vlc-viewer/issues/new). Include your Opus and VLC versions, file type, codec if known, and what you were doing. Please leave private paths and personal media out of public reports.
 
 <details>
-<summary>Test history from RC4 back through the betas</summary>
+<summary>Test history from RC5 back through the betas</summary>
+
+RC5 passed 36 playback clock checks across MP3, MP4, MKV, AVI, WMV and FLAC in a Windows SDK host. [Test details and limits](downloads/v1.0.0-rc.5.md#testing-and-limits).
 
 RC4 passed nine live seeks across MP3, MP4 and MKV in Directory Opus 13.25.8 with VLC 3.0.24. A damaged MP4 stopped during repeat and the next MP3 played. The SDK host tests covered audio selection, rendered embedded and external captions, frame stepping and rapid switching.
 
@@ -158,6 +164,7 @@ Next up are everyday browsing performance, slower storage, language labels for t
 12. ~~Add media tooltips, columns, configurable mouse controls and optional album art.~~ 1.0 RC3
 13. ~~Add audio track selection, captions, single-frame advance and local diagnostics.~~ 1.0 RC4
 14. ~~Improve seek handling, repeat recovery and repeated metadata reads.~~ 1.0 RC4
+15. ~~Use the mouse release point for seeking and prevent a stale refresh from moving the slider back.~~ 1.0 RC5. [Awaiting feedback](https://github.com/travibe/opus-vlc-viewer/issues/1).
 
 </details>
 

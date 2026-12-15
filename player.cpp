@@ -403,7 +403,8 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                         else if (state == libvlc_Paused && InterlockedExchange(&s.step,0))
                             vlc.fn_media_player_next_frame(player);
                     }
-                    LONG seek = InterlockedExchange(&s.seekTo, -1);
+                    const LONG requestedSeek = readValue(s.seekTo);
+                    LONG seek = requestedSeek;
                     LONG seconds = InterlockedExchange(&s.wheelSeconds,0);
                     const auto length = vlc.fn_media_player_get_length(player);
                     const auto now = GetTickCount64();
@@ -433,6 +434,9 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                         ? static_cast<LONG>(1000.0 * std::min<libvlc_time_t>(shown,length) / length)
                         : static_cast<LONG>(1000 * vlc.fn_media_player_get_position(player));
                     setValue(s.position,position);
+                    // Acknowledge only the target we handled. A more recent
+                    // click can arrive while set_time is running.
+                    if (requestedSeek >= 0) InterlockedCompareExchange(&s.seekTo,-1,requestedSeek);
                     setValue(s.seconds,static_cast<LONG>(std::max<libvlc_time_t>(shown,0) / 1000));
                     setValue(s.duration,static_cast<LONG>(length / 1000));
                     setValue(s.seekable, vlc.fn_media_player_is_seekable(player));

@@ -1,4 +1,4 @@
-VLC Media Viewer for Directory Opus 1.0 RC4 (Windows x64)
+VLC Media Viewer for Directory Opus 1.0 RC5 (Windows x64)
 
 Install Directory Opus 13 x64 and VLC 3.x x64 in their standard locations.
 Finish file operations and exit Opus completely before upgrading.
