@@ -9,13 +9,15 @@
 
 **New in RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
 
-## Antivirus review update · December 12, 2026
+## Antivirus review update · December 14, 2026
 
-**Microsoft classified the RC3 playback helper (OpusVlcPlayer.exe) as “Not malware” and said it removed the detection.** When I checked, the submission page still showed the overall case in progress and the cloud and client checks pending.
+**Symantec (Broadcom) closed its review on December 14 with the determination “Detection Removed.”** The SHA-256 in its response matches the RC3 playback helper (`OpusVlcPlayer.exe`) in the [original VirusTotal report](https://www.virustotal.com/gui/file/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9/detection).
 
-I reproduced three alerts in the [VirusTotal report for RC3](https://www.virustotal.com/gui/file/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9/detection) and requested reviews from Microsoft, Symantec and CrowdStrike. Symantec acknowledged the submission. I sent CrowdStrike the requested sample information and [automated analysis report](https://hybrid-analysis.com/sample/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9). That report flagged the file. I have no final decision from either vendor yet.
+Microsoft classified the same file as “Not malware” and said it removed the detection. When I checked on December 12, the portal still showed the cloud and client checks as pending.
 
-The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Microsoft’s finding applies only to the submitted RC3 helper.** RC4 uses a different executable. Both RC4 binaries are unsigned.
+CrowdStrike is the third vendor I contacted about the original alerts. I sent them the requested sample information and the [automated analysis report](https://hybrid-analysis.com/sample/5bed3bbdccbde8d694e80e2af1aeb6cd3653e23d6be6021ac67923c909bab7e9). That report flagged the file. I’m still waiting for CrowdStrike’s final response.
+
+The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps. **Both vendors’ determinations apply only to the submitted RC3 helper.** RC4 uses a different executable. Both RC4 binaries are unsigned.
 
 [The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
 
