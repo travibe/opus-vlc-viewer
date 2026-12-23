@@ -18,9 +18,13 @@ struct Session {
     volatile LONG wheelSeconds, repeatMode;
     wchar_t nextPath[32768]; // Published by the helper before setting Finished.
     volatile LONG ratePercent, appliedRate; // RC1 extension, negotiated at helper startup.
-    // Only mapped in full when the viewer requests the RC4 protocol.
+    // Only access extensions negotiated at helper startup.
     volatile LONG vlcVersion, rawSeconds, lastSeekSeconds, seekCount, step;
     TrackList audioTracks, subtitles;
+    volatile LONG displayAspect, directInput; // Aspect is in millionths.
+    // RC6 only. The pane requests a mark or reset, the helper owns both points.
+    volatile LONG abCommand, abStart, abEnd, abLength, abWraps;
+    volatile LONG autoMode, needStandard, primeStill;
 };
 inline LONG readValue(volatile LONG& v) { return InterlockedCompareExchange(&v, 0, 0); }
 inline void setValue(volatile LONG& v, LONG n) { InterlockedExchange(&v, n); }

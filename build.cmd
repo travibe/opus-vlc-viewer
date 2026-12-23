@@ -18,8 +18,8 @@ copy /y "%MEDIAINFO_DIR%\MediaInfo.dll" dist\OpusVlc\ >nul || exit /b 1
 copy /y "%MEDIAINFO_DIR%\MediaInfo-License.html" dist\OpusVlc\ >nul || exit /b 1
 rc /nologo /d PLAYER /fo build\player.res version.rc || exit /b 1
 rc /nologo /fo build\settings.res settings.rc || exit /b 1
-cl %opts% /I"%OPUS_SDK%\headers" /LD viewer.cpp metadata.cpp /Fo:build\ /link /MACHINE:X64 build\settings.res version.lib user32.lib gdi32.lib ole32.lib comctl32.lib shlwapi.lib uxtheme.lib advapi32.lib shell32.lib propsys.lib /IMPLIB:build\OpusVlcViewer.lib /OUT:dist\OpusVlcViewer.dll
+cl %opts% /I"%OPUS_SDK%\headers" /LD viewer.cpp metadata.cpp /Fo:build\ /link /MACHINE:X64 build\settings.res version.lib user32.lib gdi32.lib ole32.lib comctl32.lib comdlg32.lib shlwapi.lib uxtheme.lib advapi32.lib shell32.lib propsys.lib /IMPLIB:build\OpusVlcViewer.lib /OUT:dist\OpusVlcViewer.dll
 if errorlevel 1 exit /b 1
-cl %opts% /I"%VLC_HEADERS%" player.cpp /Fo:build\player.obj /link /MACHINE:X64 build\player.res shell32.lib user32.lib shlwapi.lib ole32.lib gdi32.lib xmllite.lib /SUBSYSTEM:WINDOWS /OUT:dist\OpusVlcPlayer.exe
+cl %opts% /I"%VLC_HEADERS%" player.cpp /Fo:build\player.obj /link /MACHINE:X64 build\player.res shell32.lib user32.lib shlwapi.lib ole32.lib gdi32.lib xmllite.lib advapi32.lib version.lib /SUBSYSTEM:WINDOWS /OUT:dist\OpusVlcPlayer.exe
 exit /b %errorlevel%
 

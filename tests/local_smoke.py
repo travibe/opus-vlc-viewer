@@ -42,6 +42,8 @@ if error:
 if not restart_check:
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, "Software\\OpusVlcViewer") as prefs:
         winreg.SetValueEx(prefs, "Volume", 0, winreg.REG_DWORD, 0)
+        if os.getenv("OPUS_VLC_TEST_RENDERER"):
+            winreg.SetValueEx(prefs, "Renderer", 0, winreg.REG_DWORD, int(os.environ["OPUS_VLC_TEST_RENDERER"]))
 root = tk.Tk()
 root.title("VLC viewer local playback test")
 root.geometry("680x400")
@@ -71,7 +73,8 @@ class Session(C.Structure):
     ] + [(s, W.LONG) for s in ("wheelSeconds", "repeatMode")] + [
         ("nextPath", C.c_wchar * 32768), ("ratePercent", W.LONG), ("appliedRate", W.LONG)
     ] + [(s, W.LONG) for s in "vlcVersion rawSeconds lastSeekSeconds seekCount step".split()] + [
-        ("tracks", Tracks), ("subs", Tracks)]
+        ("tracks", Tracks), ("subs", Tracks)] + [
+        (s, W.LONG) for s in "displayAspect directInput abCommand abStart abEnd abLength abWraps autoMode needStandard primeStill".split()]
 
 def wait(check, limit=8):
     end = time.monotonic() + limit
@@ -132,18 +135,101 @@ def check_toolbar_width(width):
     play, mute, seek, volume, clock, replay, previous, next_file = [rect(get(i)) for i in range(101, 109)]
     stop = rect(get(110))
     speed, full = rect(get(112)), rect(get(113))
-    for control in (play, stop, mute, seek, volume, clock, replay, previous, next_file, speed, full):
+    end = rect(get(173))
+    controls = (rect(get(174)), play, stop, mute, seek, volume, clock, end, replay, previous, next_file, speed, full)
+    for i, control in enumerate(controls):
         assert pane_rect.left <= control.left < control.right <= pane_rect.right
         assert pane_rect.top <= control.top < control.bottom <= pane_rect.bottom
-    assert clock.right <= seek.left and seek.bottom <= play.top
-    assert previous.right <= play.left and play.right <= stop.left and stop.right <= next_file.left and next_file.right <= replay.left
-    assert replay.right <= full.left and full.right <= mute.left and mute.right <= volume.left
-    assert seek.right <= speed.left
+        for other in controls[:i]:
+            assert (control.right <= other.left or control.left >= other.right or
+                    control.bottom <= other.top or control.top >= other.bottom)
+    assert clock.right <= seek.left and seek.right <= end.left and seek.bottom <= play.top
+    assert play.right <= previous.left and previous.right <= stop.left and stop.right <= next_file.left
+    assert next_file.right <= full.left and full.right <= replay.left and mute.right <= volume.left
 
 def text_of(control):
     label = C.create_unicode_buffer(256)
     user.GetWindowTextW(control, label, len(label))
     return label.value
+
+def check_renderers():
+    # Exercise the actual saved menu and one-shot fallback in the isolated test hive.
+    surface = get(0)
+    initial, sw = start(video)
+    wait(lambda: sw.frames > 0)
+    assert sw.surface == surface and not sw.directInput
+    send(pane, 0x111, 177, 0)
+    session.after = time.monotonic() + .4
+    accelerated, gpu = session()
+    wait(lambda: gpu.frames > 0 and gpu.seekable)
+    assert gpu.surface != surface and not gpu.autoMode
+    slide(103, 350)
+    wait(lambda: 340 <= gpu.position <= 450 and gpu.seekTo < 0)
+    click(101)
+    wait(lambda: gpu.state == 2)
+    before = gpu.position
+    gpu.needStandard = 1
+    wait(lambda: send(surface, 0x8000+188, 0, 0) > 0)
+    fallback, retry = session()
+    wait(lambda: retry.state == 2 and abs(retry.position-before) < 25)
+    assert retry.surface == surface
+    retry.needStandard = 1
+    wait(lambda: time.monotonic() > session.after + 1.5)
+    assert retry.state == 2 and send(surface,0x8000+188,0,0)>0
+    send(pane,0x111,176,0)
+    session.after = time.monotonic() + .4
+    automatic, auto = session()
+    wait(lambda: auto.state == 2)
+    assert auto.autoMode and auto.surface != surface
+    send(pane,0x111,175,0)
+    wait(lambda: send(surface,0x8000+188,0,0)>0)
+    print("Standard, GPU, paused fallback near previous position, Automatic and return to Standard passed",flush=True)
+
+def check_segment():
+    button = get(174)
+    for sample in (video, audio):
+        mapping, s = start(sample)
+        wait(lambda: user.IsWindowEnabled(button))
+        assert s.abStart == s.abEnd == -1
+        click(101)
+        wait(lambda: s.state == 2)
+        seek_gesture(.20)
+        wait(lambda: abs(s.position-200)<10 and s.seekTo<0)
+        click(174)
+        wait(lambda: s.abStart >= 0 and text_of(button).startswith("A set"))
+        assert abs(s.abStart - s.abLength*.2) < s.abLength*.01
+        click(174)
+        wait(lambda: not s.abCommand)
+        assert s.abEnd == -1
+        seek_gesture(.30)
+        wait(lambda: abs(s.position-300)<10 and s.seekTo<0)
+        click(174)
+        wait(lambda: s.abEnd > s.abStart and "looping" in text_of(button))
+        assert s.state == 2 and s.abWraps == 0
+        initial = s.seekCount
+        click(101)
+        wait(lambda: s.abWraps >= 1 and s.state == 1)
+        # Check the decoder clock, not just the helper's wrap counter.
+        wait(lambda: s.rawSeconds*1000 < s.abEnd-500 and s.rawSeconds >= s.abStart//1000)
+        wait(lambda: s.rawSeconds*1000 >= s.abStart+500)
+        wait(lambda: s.abWraps >= 2)
+        wait(lambda: s.rawSeconds*1000 < s.abEnd-500)
+        assert s.seekCount == initial
+        click(174)
+        wait(lambda: s.abStart == s.abEnd == -1)
+        wait(lambda: s.position>330)
+        click(174)
+        wait(lambda: s.abStart>=0)
+        send(pane, 0x7b, button, 0)
+        wait(lambda: s.abStart == -1)
+        click(174)
+        wait(lambda: s.abStart>=0)
+        if sample == video:
+            load(audio)
+            assert not user.IsWindowEnabled(button) and text_of(button) == "A-B: set start"
+        click(110)
+        assert not user.IsWindowEnabled(button) and text_of(button) == "A-B: set start"
+        print(sample.suffix, "A-B marks, real clock wraps, pause, clear and Stop passed", flush=True)
 
 def check_repeat():
     def toggle(expected):
@@ -403,11 +489,12 @@ def check_rc_controls(s):
     seek_gesture(.25)
     wait(lambda: 240 <= s.position <= 260)
     paused_pos = s.position
+    assert text_of(get(173)).startswith("-") and not text_of(clock).startswith("-")
     send(clock, 0x201, 1, 0)
     send(clock, 0x202, 0, 0)
-    wait(lambda: text_of(clock).startswith("-"))
-    send(pane, 0x111, 105, clock)
-    wait(lambda: not text_of(clock).startswith("-"))
+    wait(lambda: not text_of(get(173)).startswith("-"))
+    send(pane, 0x111, 173, get(173))
+    wait(lambda: text_of(get(173)).startswith("-") and not text_of(clock).startswith("-"))
     channel = W.RECT()
     send(seek, 0x41a, 0, C.addressof(channel))
     send(seek, 0x200, 0, (12 << 16) | ((channel.right + channel.left) // 2))
@@ -511,6 +598,28 @@ def check_caption_pixels(s):
         assert bright()==0
         print("Subtitle text appeared on the black preview and cleared",flush=True)
 
+def check_exit():
+    # Use only the disposable helper fixture. Never stop a running user process.
+    fixture=ROOT/"build/reports/exit.exe"
+    helper=binary_dir/"OpusVlcPlayer.exe"
+    assert helper.samefile(fixture) or helper.read_bytes()==fixture.read_bytes()
+    load(video)
+    wait(lambda:text_of(get(101))=="Retry" and user.IsWindowEnabled(get(101)))
+    assert "unexpectedly" in text_of(get(105)) and not helper_names()
+    print("Unexpected helper exit offered manual Retry without a popup",flush=True)
+    # The test runner replaces the fixture inside its own temporary folder.
+    assert (binary_dir/"fixture-only").is_file() and binary_dir.parent==Path(tempfile.gettempdir())
+    (binary_dir/"real.exe").replace(helper)
+    click(101)
+    session.after=time.monotonic()+.3
+    m,s=session()
+    wait(lambda:s.state==1 and s.frames>0 and text_of(get(101))=="Pause")
+    assert "unexpectedly" not in text_of(get(105))
+    click(110)
+    wait(lambda:text_of(get(105))=="Stopped")
+    assert text_of(get(101))=="Play" and not helper_names()
+    print("Retry launched the real packaged helper, decoded video and cleared the warning. Stop stayed quiet.",flush=True)
+
 def check_tracks(clip):
     # Optional generated MKV with two audio tracks and one subtitle stream.
     import threading
@@ -571,7 +680,7 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "RC5" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "1.0.0-rc.6" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)
     print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
@@ -639,6 +748,15 @@ def check_seek_releases(path):
 
 
 try:
+    if os.getenv("OPUS_VLC_TEST_SWITCH"):
+        check_renderers()
+        sys.exit(0)
+    if os.getenv("OPUS_VLC_AB_TEST"):
+        check_segment()
+        sys.exit(0)
+    if os.getenv("OPUS_VLC_EXIT_TEST"):
+        check_exit()
+        sys.exit(0)
     if os.getenv("OPUS_VLC_SEEK_TEST"):
         for sample in (video, second, audio):
             check_seek_releases(sample)
@@ -749,6 +867,7 @@ try:
     wait(lambda: time.monotonic() >= deadline)
     assert not helper_names(), "Stop during loading started a helper"
     print("Stop while playing, paused and opening passed; Play restarted the same file at the beginning", flush=True)
+    check_segment()
     check_repeat()
     check_short_media()
     check_asx()

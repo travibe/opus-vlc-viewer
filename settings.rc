@@ -1,5 +1,5 @@
 #include "version.rc"
-101 DIALOGEX 0, 0, 263, 210
+101 DIALOGEX 0, 0, 263, 246
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE
 CAPTION "VLC Media Viewer"
 FONT 9, "Segoe UI"
@@ -20,17 +20,25 @@ BEGIN
     COMBOBOX 214, 95, 137, 151, 85, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     LTEXT "S&eek step (seconds)", -1, 16, 158, 77, 10
     COMBOBOX 215, 95, 155, 151, 95, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    DEFPUSHBUTTON "OK", IDOK, 146, 187, 52, 16
-    PUSHBUTTON "Cancel", IDCANCEL, 204, 187, 52, 16
+    LTEXT "Video &renderer", -1, 16, 189, 78, 10
+    COMBOBOX 216, 95, 186, 151, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    LTEXT "GPU modes are experimental. Standard is the default.", -1, 16, 205, 235, 12
+    DEFPUSHBUTTON "OK", IDOK, 146, 223, 52, 16
+    PUSHBUTTON "Cancel", IDCANCEL, 204, 223, 52, 16
 END
 
-102 DIALOGEX 0, 0, 275, 183
+102 DIALOGEX 0, 0, 330, 226
 STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "VLC Media Viewer diagnostics"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Review this snapshot before copying. Nothing is sent automatically.", -1, 9, 8, 257, 17
-    EDITTEXT 301, 9, 26, 257, 124, ES_MULTILINE | ES_READONLY | WS_VSCROLL | ES_AUTOVSCROLL | WS_TABSTOP
-    PUSHBUTTON "&Copy report", 302, 9, 158, 80, 17
-    DEFPUSHBUTTON "Close", IDOK, 208, 158, 58, 17
+    LTEXT "Report a problem", -1, 9, 7, 312, 11
+    LTEXT "Describe what happened and remove anything private. Only the text below is copied or saved. Nothing is sent automatically.", -1, 9, 21, 312, 24
+    EDITTEXT 301, 9, 47, 312, 101, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Clipboard history and saved files can persist. GitHub issues are public. The browser opens a blank issue without your report.", -1, 9, 152, 312, 23
+    LTEXT "", 305, 9, 177, 312, 20
+    PUSHBUTTON "&Copy text", 302, 9, 201, 62, 17
+    PUSHBUTTON "Save &as...", 303, 76, 201, 62, 17
+    PUSHBUTTON "Open &GitHub...", 304, 143, 201, 85, 17
+    DEFPUSHBUTTON "&Discard", IDCANCEL, 259, 201, 62, 17
 END

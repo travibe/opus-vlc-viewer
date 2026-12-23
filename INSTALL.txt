@@ -1,6 +1,12 @@
-VLC Media Viewer for Directory Opus 1.0 RC5 (Windows x64)
+VLC Media Viewer for Directory Opus - Release Candidate 6 (Windows x64)
 
-Install Directory Opus 13 x64 and VLC 3.x x64 in their standard locations.
+Install Directory Opus 13 x64 and the VLC 3.x x64 desktop player.
+For custom VLC installs on fixed local drives the helper checks the
+64-bit machine records in order: VideoLAN InstallDir, vlc.exe App Paths,
+then VLC uninstall InstallLocation. The fallback is Program Files\VideoLAN\VLC.
+Use a trusted, protected VLC 3.x x64 desktop installation. Portable,
+per-user, junction and network locations are not searched. Repair VLC
+if its registration is stale.
 Finish file operations and exit Opus completely before upgrading.
 Keep a backup of an older installation outside the Viewers folder.
 
@@ -11,9 +17,44 @@ VLC Media Viewer above Video & Audio. Video & Audio can stay disabled.
 Keep other thumbnail and audio-tag providers enabled.
 
 Open the viewer pane and select local audio or video. Right-click Play
-for tracks, subtitles, frame stepping and Playback diagnostics. Press E
+for tracks, subtitles, frame stepping and Report a problem. Press E
 with video focused to step one frame. Review reports before sharing.
-Use Configure to change click actions, wheel step, autoplay or album art.
+Right-click Play or the picture and choose Viewer settings to change
+click actions, wheel step, autoplay or album art without opening Opus
+Preferences. The Configure button in Preferences is also available.
+
+Video renderer is under Viewer settings or Preferences > Viewer > Plugins >
+VLC Media Viewer > Configure. You can also right-click the picture or Play
+and choose Video renderer (saved). This setting is saved for your Windows user.
+Standard is the default. It uses software playback. GPU modes are experimental.
+Automatic tries GPU preview on common local MP4, MKV, MOV and WebM video.
+Hardware Accelerated also tries AVI, WMV, MPG and MPEG. Hardware decoding
+depends on VLC, your graphics driver and the codec. Audio stays on Standard.
+A detected GPU startup or presentation failure gets one Standard retry.
+For a black picture with a moving timer, select Standard and report the issue.
+Changing renderer during playback reloads the file and clears A-B marks.
+
+The dark toolbar shows elapsed time on the left. Click either timer
+to switch the right timer between remaining time and total duration.
+Stop shows the cone. Play restarts the file. Narrow panes move speed
+and volume below the playback buttons. With the picture focused, use
+Shift+F10 or the Menu key for options.
+
+On seekable media click A-B once at the start, then again at the end.
+Two orange marks show the loop. Click again or right-click to clear.
+If paused, press Play to loop. A second mark before A or less than
+0.25 seconds later moves A instead. Stop or switching files clears it.
+Timing follows VLC's playback clock. This is not frame-accurate editing.
+
+After an unexpected player exit, use Retry or right-click the picture
+and choose Report a problem before changing files. Nothing is uploaded
+automatically. Add a description and remove anything private. Copy text
+and Save as use the edited text only. Save as creates a new UTF-8 .txt
+file. Discard closes the draft. Clipboard history, sync and saved files
+may retain copies. The viewer keeps no report history.
+Open GitHub asks before opening a public issue form. Nothing is attached.
+GitHub receives a page visit. Any details you paste are shared with
+GitHub and posted issues are public under your GitHub account.
 
 The viewer reads metadata. Other providers handle changes to tags.
 Use copies for testing edits. Some formats and tags have limited support.

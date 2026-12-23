@@ -5,9 +5,13 @@
 
 **Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. You can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-**[Download 1.0 RC5 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.5/OpusVlcViewer-1.0.0-rc.5-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.5.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
+**[Download 1.0 RC6 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.6/OpusVlcViewer-1.0.0-rc.6-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.6.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
-**New in RC5.** Clicks and drags use the point where you release the mouse, even on the slider handle. The bar holds its position while the player processes the request. [Help test the fix for intermittent clicks](https://github.com/travibe/opus-vlc-viewer/issues/1).
+**New in RC6.** [Three video rendering modes](#choose-a-video-renderer) in one download. GPU acceleration is off by default. The new controls include a dark VLC-style toolbar, A–B looping, two clocks and an orange cone when you stop. Right-click the picture to change viewer settings or review an editable problem report. The viewer can also find VLC in a registered custom folder.
+
+[![RC6 stopped with the orange cone, dark toolbar and volume meter](docs/images/rc6-stopped.png)](docs/images/rc6-stopped.png)
+
+**From RC5.** Clicks and drags use the point where you release the mouse, even on the slider handle. The bar holds its position while the player processes the request. [Help test the fix for intermittent clicks](https://github.com/travibe/opus-vlc-viewer/issues/1).
 
 **From RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
 
@@ -19,13 +23,13 @@
 - **Symantec (Broadcom), December 14** — Closed the review with “Detection Removed.” The SHA-256 in the response matches the RC3 helper.
 - **Microsoft, December 12** — Classified the file as “Not malware” and said it removed the detection. Cloud and client checks still showed as pending when I checked that day.
 
-These reviews cover only the RC3 helper. I haven’t verified a fresh VirusTotal scan since the final response. RC4 and RC5 use different executables. The RC5 plugin and player are unsigned.
+These reviews cover only the RC3 helper. I haven’t verified a fresh VirusTotal scan since the final response. RC4, RC5 and RC6 use different executables. The RC6 plugin and player are unsigned.
 
 The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps.
 
 [The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
 
-If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC5 ZIP checksum](downloads/v1.0.0-rc.5.md#download-verification).
+If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC6 ZIP checksum](downloads/v1.0.0-rc.6.md#download-verification).
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
@@ -39,17 +43,23 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 ## Install or upgrade
 
-You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html) in its default Program Files location. The viewer DLL and playback helper are unsigned. RC5 is a release candidate tested in an SDK host on one PC.
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html). Use a trusted machine-wide VLC installation in a protected folder. RC6 checks the registered install directory, App Paths and uninstall location on fixed local drives, then the standard Program Files folder. It skips network paths and junctions. Portable and per-user installs are outside that search. The plugin and helper are unsigned.
 
-1. [Download the RC5 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.5/OpusVlcViewer-1.0.0-rc.5-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+1. [Download the RC6 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.6/OpusVlcViewer-1.0.0-rc.6-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
 2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
 3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
 4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
-5. Open the viewer pane and select a local video or music file. To change the defaults, select **VLC Media Viewer** in the same preferences panel and click **Configure**.
+5. Open the viewer pane and select a local video or music file. Right-click Play or the picture and choose **Viewer settings**. You can also select **VLC Media Viewer** in the same preferences panel and click **Configure**.
 
 **To switch back**, re-enable **Video & Audio** and uncheck **VLC Media Viewer**. To uninstall, fully exit Opus and remove only the two files and the subfolder you copied in step 3.
 
 ## Try it in a folder
+
+[![RC6 playing generated test bars with an A–B segment selected in orange](docs/images/rc6-loop.png)](docs/images/rc6-loop.png)
+
+Click **A–B** at the start of a section, then again at the end. The two orange marks show what will repeat. Click a third time to clear the loop. Right-clicking the button clears either mark. If paused, press Play to hear or see the loop. The next file starts with no marks.
+
+The older examples below show file switching and the audio spectrum.
 
 | Switch between files | Preview music |
 | --- | --- |
@@ -66,9 +76,25 @@ You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](ht
 | Mute or go fullscreen | Press **M** to mute or **F** for fullscreen. **Esc** returns to the same playback session. |
 | Switch audio or subtitles | Right-click Play or the picture and choose a numbered track. Place a matching SRT beside the video before opening it for external subtitles. |
 | Advance one frame | Press **E** to pause and step forward. |
-| Check a playback problem | Right-click Play and choose **Playback diagnostics**. Review the snapshot before copying it. Nothing is sent automatically. |
+| Read the clocks | Elapsed time is on the left. Click either clock to switch the right side between remaining time and duration. |
+| Check a playback problem | Right-click Play or the picture and choose **Report a problem / playback diagnostics**. Edit, copy, save or discard the text. |
+| Recover after the player exits unexpectedly | If **Retry** appears, review the report before retrying or switching files. GPU playback can first retry on Standard. |
 
-Keyboard shortcuts work when the viewer has focus. The preview prioritizes browsing performance and renders up to **960 × 540**, including in fullscreen. It preserves the display aspect ratio and rotation.
+Keyboard shortcuts work when the viewer has focus.
+
+### Choose a video renderer
+
+One ZIP includes all three modes. Go to **Settings → Preferences → Viewer → Plugins → VLC Media Viewer → Configure → Video renderer**. You can also right-click the picture or Play and choose **Video renderer (saved)**. The choice is saved for your Windows user. A change made from the pane reloads the current video and clears any A–B marks. Other panes use the new preference on their next load.
+
+| Mode | How it works |
+| --- | --- |
+| **Standard** (default) | Uses software playback. The preview is capped at 960 × 540, including fullscreen. |
+| **Automatic** (experimental) | Tries Direct3D 11 for MP4, MKV, MOV and WebM on local fixed drives outside Remote Desktop. Returns to Standard if VLC's D3D11VA module isn't loaded after the first few frames. |
+| **Hardware Accelerated** (experimental) | Prefers Direct3D 11 for those formats plus AVI, WMV, MPG and MPEG on drive-letter paths. VLC can still decode in software. |
+
+The GPU path uses DirectComposition and resizes the video buffer after a drag settles. It fits portrait video to narrow panes and caps the buffer at 1920 × 1080. Audio, other video types and UNC paths use Standard. Actual hardware decoding depends on VLC, the codec and your graphics driver.
+
+On detected startup, presentation or no-frame failures, the viewer tries Standard once. It tries to preserve the position on seekable files. It never captures your screen to detect black frames. If the timer moves but the picture stays black, select **Standard** and check **Report a problem / playback diagnostics**. The report shows your preference and the playback path used.
 
 ### Make the mouse work your way
 
@@ -76,7 +102,7 @@ Keyboard shortcuts work when the viewer has focus. The preview prioritizes brows
 
 Assign single-click, double-click and middle-click separately. The wheel can seek in either direction, adjust volume or do nothing. Choose a seek step of 1, 2, 5, 10, 15, 30 or 60 seconds.
 
-Right-click **Play/Pause** to turn autoplay on or off. The viewer remembers this setting, volume and mute. Right-click **Repeat** to restart the current file. Click the clock to switch between elapsed and remaining time.
+Right-click **Play/Pause** to turn autoplay on or off. The viewer remembers this setting, volume and mute. Right-click **Repeat** to restart the current file.
 
 ## Tooltips and columns with the pane closed
 
@@ -101,9 +127,13 @@ XML ASX playlists can open local media entries with relative paths. Web links, n
 
 </details>
 
-## Help test RC5
+## Help test RC6
 
-If clicking misses, right-click Play or the picture, choose **Playback diagnostics** and review the text before sharing it on [issue #1](https://github.com/travibe/opus-vlc-viewer/issues/1). **Bar releases** counts completed pointer gestures. **Seek requests** includes other controls and can combine rapid clicks.
+Try a short A–B loop on a video and a music file. If you installed VLC outside Program Files, please let me know whether the viewer found it. You can leave out the folder name.
+
+Reports stay local. The automatic fields cover versions, file type, player state, timing, playback settings and counters. They omit filenames, paths, titles, account and device names, raw errors and memory dumps. Review any details you add. Save creates a new UTF-8 text file. Clipboard history, synchronization and saved files can retain copies. Discard closes the draft. **Open GitHub** asks first and opens a public issue form without attaching your text. GitHub receives a page visit. Paste only what you want public under your account.
+
+If clicking misses, right-click Play or the picture, choose **Report a problem / playback diagnostics** and review the text before sharing it on [issue #1](https://github.com/travibe/opus-vlc-viewer/issues/1). **Bar releases** counts completed pointer gestures. **Seek requests** includes other controls and can combine rapid clicks.
 
 If you see a seek problem, please mention the time you clicked and where playback actually landed. If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
 
@@ -111,7 +141,9 @@ If you see a seek problem, please mention the time you clicked and where playbac
 - [Report a bug](https://github.com/travibe/opus-vlc-viewer/issues/new). Include your Opus and VLC versions, file type, codec if known, and what you were doing. Please leave private paths and personal media out of public reports.
 
 <details>
-<summary>Test history from RC5 back through the betas</summary>
+<summary>Test history from RC6 back through the betas</summary>
+
+[RC6 tests and limits](downloads/v1.0.0-rc.6.md#testing-and-limits) cover loop playback, preferences, recovery, alternate VLC locations and browsing performance.
 
 RC5 passed 36 playback clock checks across MP3, MP4, MKV, AVI, WMV and FLAC in a Windows SDK host. [Test details and limits](downloads/v1.0.0-rc.5.md#testing-and-limits).
 
@@ -167,6 +199,9 @@ Next up are everyday browsing performance, slower storage, language labels for t
 13. ~~Add audio track selection, captions, single-frame advance and local diagnostics.~~ 1.0 RC4
 14. ~~Improve seek handling, repeat recovery and repeated metadata reads.~~ 1.0 RC4
 15. ~~Use the mouse release point for seeking and prevent a stale refresh from moving the slider back.~~ 1.0 RC5. [Awaiting feedback](https://github.com/travibe/opus-vlc-viewer/issues/1).
+16. ~~Add editable reports, manual retry, viewer settings during playback and registered custom VLC folders.~~ 1.0 RC6
+17. ~~Add the dark transport controls, separate clocks, volume meter, stopped cone and A–B loops.~~ 1.0 RC6
+18. ~~Ship Standard, Automatic and Hardware Accelerated playback in one package with a saved preference and fallback.~~ 1.0 RC6
 
 </details>
 

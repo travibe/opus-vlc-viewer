@@ -1,0 +1,171 @@
+// Exercises real plugin dialogs on a separate, never activated Windows desktop.
+#define wmain performanceEntry
+#include "performance.cpp"
+#undef wmain
+#include "../renderer_health.h"
+
+static int failures;
+static void check(bool ok, const char* what) {
+    printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+    failures += !ok;
+}
+int wmain(int argc,wchar_t** argv) {
+    try {
+        require(argc==2,"pass DLL");
+        RendererHealth health{};
+        check(!health.missing(1,0,0,0,false) && !health.missing(4000,0,0,4,false),"audio-only bypass");
+        check(!health.missing(5000,1000000,0,1,false) &&
+              !health.missing(7000,1000000,0,3,false) &&
+               health.missing(7600,1000000,0,3,false),"moving clock without pictures");
+        check(!health.missing(8000,1000000,1,4,false) &&
+              !health.missing(11000,1000000,4,7,false),"dark but decoded frames stay on GPU");
+        check(!health.missing(12000,1000000,0,8,false) &&
+              !health.missing(15000,1000000,0,15,true) &&
+              !health.missing(18000,1000000,0,16,false) &&
+              !health.missing(21000,1000000,0,16,false),"seek and stationary clock reset guard");
+        auto name=L"OpusPrefsLab"+std::to_wstring(GetCurrentProcessId());
+        HDESK desk=CreateDesktopW(name.c_str(),nullptr,nullptr,0,GENERIC_ALL,nullptr);
+        require(desk && SetThreadDesktop(desk),"private desktop");
+        Preferences prefs;
+        for(auto path:{L"Software",L"Software\\OpusVlcViewer"}) {
+            HKEY k{};
+            require(!RegCreateKeyExW(HKEY_CURRENT_USER,path,0,nullptr,REG_OPTION_VOLATILE,
+                KEY_ALL_ACCESS,nullptr,&k,nullptr),"private registry");
+            RegCloseKey(k);
+        }
+        auto lib=LoadLibraryW(fs::absolute(argv[1]).c_str());
+        require(lib!=nullptr,"load viewer");
+        auto configure=reinterpret_cast<PFNDVPCONFIGURE>(GetProcAddress(lib,"DVP_Configure"));
+        auto route=reinterpret_cast<PFNDVPCONFIGUREISDIALOGMESSAGEW>(GetProcAddress(lib,"DVP_ConfigureIsDialogMessageW"));
+        auto create=reinterpret_cast<PFNDVPCREATEVIEWER>(GetProcAddress(lib,"DVP_CreateViewer"));
+        auto done=reinterpret_cast<PFNDVPUNINIT>(GetProcAddress(lib,"DVP_Uninit"));
+        require(configure&&create&&done,"exports");
+        HWND host=CreateWindowW(L"STATIC",L"Mock Preferences",WS_OVERLAPPEDWINDOW|WS_VISIBLE,0,0,650,450,nullptr,nullptr,nullptr,nullptr);
+        HWND page=CreateWindowW(L"STATIC",L"Plugins",WS_CHILD|WS_VISIBLE,0,0,600,420,host,nullptr,nullptr,nullptr);
+        HWND opener=CreateWindowW(L"BUTTON",L"Configure",WS_CHILD|WS_VISIBLE|WS_TABSTOP,8,8,90,22,page,nullptr,nullptr,nullptr);
+        require(opener!=nullptr,"host");
+        auto open=[&]() {
+            SetActiveWindow(host); SetFocus(opener);
+            HWND w=configure(page,host,123); pump(2);
+            require(w && IsWindowVisible(w) && GetDlgItem(w,215),"modeless window");
+            return w;
+        };
+        HWND first=open();
+        check(SendDlgItemMessageW(first,216,CB_GETCOUNT,0,0)==3 &&
+              SendDlgItemMessageW(first,216,CB_GETCURSEL,0,0)==0,"three renderers, Standard by default");
+        SendDlgItemMessageW(first,216,CB_SETCURSEL,2,0);
+        check(GetWindow(first,GW_OWNER)==host && IsWindowEnabled(host),"modeless owner remains enabled");
+        CheckDlgButton(first,201,BST_UNCHECKED);
+        HWND second=configure(page,host,123);
+        check(first==second && IsDlgButtonChecked(second,201)==BST_UNCHECKED,"second Configure reuses unsaved dialog");
+        if(second!=first) DestroyWindow(second);
+        SetActiveWindow(first); SetFocus(GetDlgItem(first,201));
+        SendMessageW(first,WM_COMMAND,IDCANCEL,0); pump(2);
+        check(!IsWindow(first)&&IsWindowEnabled(host),"Cancel closes");
+        check(GetActiveWindow()==host && GetFocus()==opener,"focus returned to Configure");
+        HWND d=open();
+        check(IsDlgButtonChecked(d,201)==BST_CHECKED,"Cancel discarded change");
+        check(SendDlgItemMessageW(d,216,CB_GETCURSEL,0,0)==0,"Cancel preserves Standard");
+        for(int mode : {1,2,0}){
+            SendDlgItemMessageW(d,216,CB_SETCURSEL,mode,0);
+            SendMessageW(d,WM_COMMAND,IDOK,0);
+            d=open();
+            check(SendDlgItemMessageW(d,216,CB_GETCURSEL,0,0)==mode,"renderer saved on OK");
+        }
+        CheckDlgButton(d,201,BST_UNCHECKED);
+        SendDlgItemMessageW(d,215,CB_SETCURSEL,4,0);
+        SendMessageW(d,WM_COMMAND,IDOK,0);
+        d=open();
+        check(IsDlgButtonChecked(d,201)==BST_UNCHECKED&&SendDlgItemMessageW(d,215,CB_GETCURSEL,0,0)==4,"OK saved both types of control");
+        bool scoped=false,tab=false,escape=false;
+        if(route) {
+            MSG m{opener,WM_KEYDOWN,VK_RETURN,1};
+            scoped=!route(d,&m)&&IsWindow(d);
+            SetFocus(GetDlgItem(d,201));
+            m={GetFocus(),WM_KEYDOWN,VK_TAB,1};
+            tab=route(d,&m)&&GetFocus()==GetDlgItem(d,202);
+            m={GetFocus(),WM_KEYDOWN,VK_ESCAPE,1};
+            escape=route(d,&m)&&!IsWindow(d);
+        }
+        check(scoped&&tab&&escape,"SDK keyboard routing ignores host, handles Tab and Escape");
+        if(IsWindow(d)) DestroyWindow(d);
+        const DWORD before=GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS);
+        int lost=0;
+        for(int i=0;i<60;++i) {
+            HWND w=open();
+            if(i%3==0) SendMessageW(w,WM_CLOSE,0,0);
+            else SendMessageW(w,WM_COMMAND,i%3==1?IDCANCEL:IDOK,0);
+            pump(1);
+            require(!IsWindow(w)&&IsWindowEnabled(host),"close cycle");
+            lost+=GetFocus()!=opener;
+        }
+        printf("Lost focus on %d of 60 closes\n",lost);
+        check(!lost,"focus after X, Cancel and OK");
+        check(GetGuiResources(GetCurrentProcess(),GR_USEROBJECTS)<=before+1,"no recurring USER object leak");
+        d=open();
+        SetActiveWindow(host); SetFocus(opener);
+        SendMessageW(d,WM_CLOSE,0,0);
+        check(GetFocus()==opener,"background close does not steal focus");
+        d=open();
+        EnableWindow(host,FALSE);
+        SendMessageW(d,WM_CLOSE,0,0);
+        check(!IsWindowEnabled(host),"host-owned disabled state preserved");
+        EnableWindow(host,TRUE);
+        RECT rect{0,0,600,400};
+        HWND pane=create(host,&rect,4);
+        require(pane!=nullptr,"pane");
+        // Opus queries capabilities before the user opens any settings popup.
+        const auto caps=SendMessageW(pane,DVPLUGINMSG_GETCAPABILITIES,0,0);
+        const bool dialogs=(caps & VPCAPABILITY_HASDIALOGS)!=0;
+        check(dialogs,"viewer requests dialog keyboard messages at creation");
+        auto dialogKey=[&](HWND target,WPARAM key) {
+            MSG m{target,WM_KEYDOWN,key,1};
+            return dialogs && SendMessageW(pane,DVPLUGINMSG_ISDLGMESSAGE,0,reinterpret_cast<LPARAM>(&m));
+        };
+        check(!dialogKey(opener,VK_ESCAPE),"no popup leaves host keys alone");
+        auto popup=[&](){
+            SendMessageW(pane,WM_COMMAND,172,0);
+            return static_cast<HWND>(GetPropW(pane,L"OpusVlcViewer.Settings"));
+        };
+        d=popup();
+        check(d&&IsWindow(d)&&popup()==d&&IsDlgButtonChecked(d,201)==BST_UNCHECKED,"pane settings shares preferences and reuses dialog");
+        if(d) {
+            check(!dialogKey(opener,VK_ESCAPE)&&IsWindow(d),"popup ignores host Escape");
+            SetActiveWindow(d);
+            SetFocus(GetDlgItem(d,201));
+            check(dialogKey(GetFocus(),VK_TAB)&&GetFocus()==GetDlgItem(d,202),"pane Tab advances focus");
+            CheckDlgButton(d,201,BST_CHECKED);
+            check(dialogKey(GetFocus(),VK_ESCAPE)&&!IsWindow(d)&&!GetPropW(pane,L"OpusVlcViewer.Settings"),
+                "pane Escape and cleanup");
+            if(IsWindow(d)) DestroyWindow(d);
+            require(SendMessageW(pane,WM_COMMAND,113,0)!=0,"enter fullscreen");
+            d=popup();
+            check(d && GetWindow(d,GW_OWNER)!=host,"fullscreen owner");
+            check(IsDlgButtonChecked(d,201)==BST_UNCHECKED,"pane Escape discarded changes");
+            HWND fullscreen=GetWindow(d,GW_OWNER);
+            SetActiveWindow(d);
+            SetFocus(GetDlgItem(d,215));
+            SendDlgItemMessageW(d,215,CB_SHOWDROPDOWN,TRUE,0);
+            require(SendDlgItemMessageW(d,215,CB_GETDROPPEDSTATE,0,0)!=0,"dropdown opened");
+            if (!dialogKey(GetFocus(),VK_ESCAPE)) SendMessageW(GetFocus(),WM_KEYDOWN,VK_ESCAPE,1);
+            check(IsWindow(d)&&!SendDlgItemMessageW(d,215,CB_GETDROPPEDSTATE,0,0),
+                "first Escape dismisses only the open dropdown");
+            check(dialogKey(GetFocus(),VK_ESCAPE)&&!IsWindow(d)&&IsWindow(fullscreen)&&
+                !GetPropW(pane,L"OpusVlcViewer.Settings"),"next Escape closes settings and preserves fullscreen");
+            if(IsWindow(d)) DestroyWindow(d);
+            d=popup();
+            require(d&&IsWindow(d),"reopen in fullscreen");
+            require(SendMessageW(pane,WM_COMMAND,113,0)!=0,"exit fullscreen");
+            check(!IsWindow(d) && !GetPropW(pane,L"OpusVlcViewer.Settings"),"fullscreen close cleans up settings");
+            d=popup();
+            check(d && IsWindow(d),"reopen after fullscreen");
+        }
+        DestroyWindow(pane);
+        check(!IsWindow(d),"closing pane cleans up popup");
+        d=open();
+        DestroyWindow(host);
+        check(!IsWindow(d),"destroying host cleans up dialog");
+        done(); FreeLibrary(lib);
+        return failures ? 1 : 0;
+    } catch (const std::exception& e) {fprintf(stderr,"%s %lu\n",e.what(),GetLastError());return 2;}
+}

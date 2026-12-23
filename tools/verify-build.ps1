@@ -58,7 +58,7 @@ if (!$vs) { throw 'Visual Studio C++ tools missing' }
 & .\inputs\verify.cmd
 if ($LASTEXITCODE) { throw 'Build or seek clock test failed' }
 $exports=Get-Content build/exports.txt -Raw
-foreach ($entry in 'DVP_IdentifyW','DVP_IdentifyFileW','DVP_GetFileInfoFileW','DVP_CreateViewer','DVP_Configure','DVP_Uninit') {
+foreach ($entry in 'DVP_IdentifyW','DVP_IdentifyFileW','DVP_GetFileInfoFileW','DVP_CreateViewer','DVP_Configure','DVP_ConfigureIsDialogMessageW','DVP_Uninit') {
     if ($exports -notmatch "\b$entry\b") { throw "Missing export $entry" }
 }
 if ($exports -match 'DVP_SetMetaData') { throw 'Unexpected metadata writer' }

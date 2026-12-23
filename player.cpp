@@ -16,9 +16,79 @@
 #include <vlc/libvlc_renderer_discoverer.h>
 #include <vlc/libvlc_media_player.h>
 
-// Resolve only from the installed 64-bit VLC directory, in this process alone.
+// Only the helper looks up VLC. Never search PATH, a media folder or HKCU.
+static bool installedVlc3(const std::wstring& dir) {
+    // Reject relative paths, network/device names and plugin search lists.
+    if (dir.size()<4 || dir.size()+16>=MAX_PATH ||
+        !((dir[0]>=L'A' && dir[0]<=L'Z') || (dir[0]>=L'a' && dir[0]<=L'z')) ||
+        dir[1]!=L':' || dir[2]!=L'\\' || dir.find_first_of(L":;/\"",2)!=std::wstring::npos)
+        return false;
+    if (GetDriveTypeW(dir.substr(0,3).c_str())!=DRIVE_FIXED) return false;
+    for (size_t i=3; i<dir.size();) {
+        auto end=dir.find(L'\\',i);
+        auto part=dir.substr(i,end-i);
+        if (part.empty() || part.back()==L'.' || part.back()==L' ') return false;
+        DWORD attr=GetFileAttributesW(dir.substr(0,end).c_str());
+        if (attr==INVALID_FILE_ATTRIBUTES || (attr&FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+        if (end==std::wstring::npos) break;
+        i=end+1;
+    }
+    for (auto file : {L"\\vlc.exe",L"\\libvlc.dll",L"\\libvlccore.dll",L"\\plugins"}) {
+        DWORD attr=GetFileAttributesW((dir+file).c_str());
+        if (attr==INVALID_FILE_ATTRIBUTES || (attr&FILE_ATTRIBUTE_REPARSE_POINT) ||
+            bool(attr&FILE_ATTRIBUTE_DIRECTORY)!=(wcscmp(file,L"\\plugins")==0)) return false;
+    }
+    DWORD type{};
+    if (!GetBinaryTypeW((dir+L"\\vlc.exe").c_str(),&type) || type!=SCS_64BIT_BINARY) return false;
+    auto path=dir+L"\\libvlc.dll";
+    DWORD bytes=GetFileVersionInfoSizeW(path.c_str(),nullptr);
+    if (!bytes || bytes>1024*1024) return false;
+    std::vector<BYTE> data(bytes);
+    VS_FIXEDFILEINFO* v{}; UINT len{};
+    return GetFileVersionInfoW(path.c_str(),0,bytes,data.data()) &&
+        VerQueryValueW(data.data(),L"\\",reinterpret_cast<void**>(&v),&len) &&
+        len>=sizeof(*v) && HIWORD(v->dwFileVersionMS)==3;
+}
+
+static std::wstring registeredPath(HKEY machine,LPCWSTR key,LPCWSTR value) {
+    wchar_t path[MAX_PATH]{};
+    DWORD size=sizeof(path);
+    if (RegGetValueW(machine,key,value,
+            RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY,nullptr,path,&size)==ERROR_SUCCESS &&
+        size==(wcslen(path)+1)*sizeof(wchar_t)) return path;
+    return {};
+}
+static std::wstring vlcDirectory(HKEY machine,const std::wstring& standard) {
+    // Use machine installer records only. Never parse a command line or a PATH list.
+    static constexpr struct { LPCWSTR key, value; bool executable; } records[] = {
+        {L"SOFTWARE\\VideoLAN\\VLC",L"InstallDir",false},
+        {L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\vlc.exe",nullptr,true},
+        {L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\VLC media player",L"InstallLocation",false}
+    };
+    for (auto& record:records) {
+        auto dir=registeredPath(machine,record.key,record.value);
+        if (dir.empty()) continue;
+        if (record.executable) {
+            if (dir.size()>1 && dir.front()==L'"' && dir.back()==L'"') dir=dir.substr(1,dir.size()-2);
+            constexpr wchar_t suffix[]=L"\\vlc.exe";
+            constexpr size_t n=_countof(suffix)-1;
+            if (dir.size()<=n || _wcsicmp(dir.c_str()+dir.size()-n,suffix)) continue;
+            dir.resize(dir.size()-n);
+        }
+        if (!dir.empty() && dir.back()==L'\\') dir.pop_back();
+        // Keep the normal install on the original fast path.
+        if (!_wcsicmp(dir.c_str(),standard.c_str())) {
+            if (GetFileAttributesW((standard+L"\\libvlc.dll").c_str())!=INVALID_FILE_ATTRIBUTES) return standard;
+            continue; // A stale record must not hide a later valid installation.
+        }
+        if (installedVlc3(dir)) return dir;
+    }
+    return standard;
+}
+
+// Resolve only from the chosen 64-bit VLC directory, in this process alone.
 #define VLC_FUNCTIONS(X) \
-    X(new) X(release) X(get_version) X(media_new_path) X(media_add_option) X(media_release) X(media_get_stats) \
+    X(new) X(release) X(get_version) X(media_new_callbacks) X(media_new_path) X(media_add_option) X(media_release) X(media_get_stats) \
     X(media_player_new_from_media) X(media_player_release) X(media_player_set_hwnd) \
     X(media_player_set_rate) X(media_player_get_rate) X(media_player_play) X(media_player_stop) X(media_player_get_state) \
     X(media_player_set_pause) X(media_player_get_time) X(media_player_set_time) X(media_player_get_length) \
@@ -35,13 +105,18 @@ struct Vlc {
 #undef FIELD
     bool load() {
         wchar_t programFiles[MAX_PATH]{};
-        if (FAILED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, programFiles))) return false;
-        std::wstring dir = std::wstring(programFiles) + L"\\VideoLAN\\VLC";
+        std::wstring standard;
+        if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_PROGRAM_FILES, nullptr, SHGFP_TYPE_CURRENT, programFiles)))
+            standard = std::wstring(programFiles) + L"\\VideoLAN\\VLC";
+        return loadFrom(vlcDirectory(HKEY_LOCAL_MACHINE,standard));
+    }
+    bool loadFrom(const std::wstring& dir) {
+        if (dir.empty()) return false;
         if (!SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32 | LOAD_LIBRARY_SEARCH_USER_DIRS) ||
             !AddDllDirectory(dir.c_str())) return false;
-        SetEnvironmentVariableW(L"VLC_PLUGIN_PATH", (dir + L"\\plugins").c_str());
+        if (!SetEnvironmentVariableW(L"VLC_PLUGIN_PATH", (dir + L"\\plugins").c_str())) return false;
         HMODULE lib = LoadLibraryExW((dir + L"\\libvlc.dll").c_str(), nullptr,
-                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+                                     LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!lib) return false;
 #define RESOLVE(name) fn_##name = reinterpret_cast<decltype(fn_##name)>(GetProcAddress(lib, "libvlc_" #name)); if (!fn_##name) return false;
         VLC_FUNCTIONS(RESOLVE)
@@ -293,8 +368,30 @@ static void updateTracks(Vlc& vlc, libvlc_media_player_t* player, TrackList& lis
     setValue(list.active, subtitles ? vlc.fn_video_get_spu(player) : vlc.fn_audio_get_track(player));
 }
 
-static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate,bool preferCover,
-                 LPCWSTR file,bool hasNext,bool extended) {
+#include "preview_input.h"
+// Callback inputs lack the original filename for VLC subtitle discovery.
+// Probe only same-stem siblings in the helper and defer to VLC on uncertainty.
+static bool needsPath(LPCWSTR file) {
+    const auto ext=PathFindExtensionW(file);
+    std::wstring pattern(file,static_cast<size_t>(ext-file));
+    pattern+=L".*";
+    WIN32_FIND_DATAW data{};
+    HANDLE search=FindFirstFileExW(pattern.c_str(),FindExInfoBasic,&data,FindExSearchNameMatch,nullptr,0);
+    if(search==INVALID_HANDLE_VALUE)return true;
+    unsigned count=0;
+    bool keep=true;
+    do {
+        auto suffix=PathFindExtensionW(data.cFileName);
+        if(++count>32 || (*suffix && !wcschr(suffix,L';') &&
+            StrStrIW(L";.srt;.ass;.ssa;.vtt;.idx;.sub;.smi;.sami;.sbv;.ttml;.sup;.usf;.txt;.mpl;.aqt;.jss;.rt;.psb;.utf;.utf8;.utf-8;.scc;",
+                      (std::wstring(L";")+suffix+L";").c_str())))break;
+        if(!FindNextFileW(search,&data)){keep=GetLastError()!=ERROR_NO_MORE_FILES;break;}
+    }while(true);
+    FindClose(search);
+    return keep;
+}
+static void play(HANDLE request,HANDLE released,Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate,bool preferCover,
+                 LPCWSTR file,bool hasNext,bool extended,bool segment=false) {
     if (extended) {
         for (auto list : {&s.audioTracks,&s.subtitles}) {
             setValue(list->count,0);
@@ -311,16 +408,44 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
     const bool audio = frames && mediaKind(file) == MediaKind::Audio;
     const bool cover = audio && preferCover && showCover(s,*frames,file);
     const bool spectrum = audio && !cover;
-    const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact", "--no-metadata-network-access",
-                             "--audio-visual=visual"};
-    auto instance = vlc.fn_new(static_cast<int>(std::size(options)) - (spectrum ? 0 : 1), options);
+    const char* options[] = {"--ignore-config", "--no-video-title-show", "--no-osd", "--no-interact",
+                             "--no-metadata-network-access", "--avcodec-hw=none", "--audio-visual=visual"};
+    const char* nativeOptions[] = {"--ignore-config","--no-video-title-show","--no-osd","--no-interact",
+                                   "--no-metadata-network-access","--avcodec-hw=d3d11va","--vout=direct3d11"};
+    auto instance = frames ? vlc.fn_new(static_cast<int>(std::size(options)) - (spectrum ? 0 : 1),options)
+                           : vlc.fn_new(static_cast<int>(std::size(nativeOptions)),nativeOptions);
     if (!instance) { setValue(s.state, RuntimeError); return; }
     int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1, nullptr, 0, nullptr, nullptr);
     std::string path(bytes, '\0');
     if (bytes) WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, file, -1, path.data(), bytes, nullptr, nullptr);
-    auto media = bytes ? vlc.fn_media_new_path(instance, path.c_str()) : nullptr;
+    PreviewInput input(file);
+    wchar_t drive[]={file[0],L':',L'\\',0};
+    // Keep drive detection and decoder checks off Opus's UI thread.
+    const bool fixed=extended && !frames && file[0] && file[1]==L':' && GetDriveTypeW(drive)==DRIVE_FIXED;
+    if(extended && !frames && readValue(s.autoMode) && !fixed){
+        setValue(s.needStandard,1);
+        setValue(s.state,MediaError);
+        vlc.fn_release(instance);
+        return;
+    }
+    const bool direct=extended && request && released && !hasNext && !wcscmp(file,s.path)
+        && fixed && !needsPath(file);
+    if(extended)setValue(s.directInput,direct);
+    auto media = direct ?
+        vlc.fn_media_new_callbacks(instance,PreviewInput::open,PreviewInput::read,
+                                   PreviewInput::seek,PreviewInput::close,&input)
+        : (bytes ? vlc.fn_media_new_path(instance, path.c_str()) : nullptr);
+    // VLC 3 treats callback inputs as slow to seek. Its MP4 demuxer may
+    // preload many seconds before updating the clock. Use VLC's avformat
+    // demuxer for these containers, retaining VLC's video decoder/output.
+    const auto ext=PathFindExtensionW(file);
+    if(media && direct && (!_wcsicmp(ext,L".mp4")||!_wcsicmp(ext,L".mov")||!_wcsicmp(ext,L".avi")))
+        vlc.fn_media_add_option(media,":demux=avformat");
     if (media && cover) vlc.fn_media_add_option(media,":no-video");
-    if (media && readValue(s.pause)) vlc.fn_media_add_option(media,":start-paused");
+    // Starting a video with :start-paused can leave VLC 3 without a first
+    // frame, even after a successful seek. Prime video silently in the helper.
+    bool prime=extended && !audio && readValue(s.primeStill) && readValue(s.pause);
+    if (media && !prime && readValue(s.pause)) vlc.fn_media_add_option(media,":start-paused");
     auto player = media ? vlc.fn_media_player_new_from_media(media) : nullptr;
     VideoTarget target{reinterpret_cast<HWND>(s.surface),frames};
     if (player) {
@@ -334,13 +459,22 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
         int volume = -1, mute = -1, pause = 0, appliedRate = 100;
         ULONGLONG nextAspectCheck=0, nextTrackCheck=0;
         SeekClock timeline;
+        LONG a=-1,b=-1;
         // Apply the saved levels before the first audio samples arrive.
-        vlc.fn_audio_set_volume(player, readValue(s.volume));
-        vlc.fn_audio_set_mute(player, readValue(s.mute));
+        vlc.fn_audio_set_volume(player, prime ? 0 : readValue(s.volume));
+        vlc.fn_audio_set_mute(player, prime ? 1 : readValue(s.mute));
         bool played = false;
+        ULONGLONG primeStart=0;
+        bool checkDecoder=extended && !frames && readValue(s.autoMode);
         auto updateStats = [&] {
             libvlc_media_stats_t stats{};
             if (vlc.fn_media_get_stats(media, &stats)) {
+                // Module presence indicates VLC loaded the D3D11VA backend.
+                // It does not measure GPU utilization. Check once per open.
+                if(checkDecoder && stats.i_displayed_pictures>=3) {
+                    checkDecoder=false;
+                    if(!GetModuleHandleW(L"libd3d11va_plugin.dll")) setValue(s.needStandard,1);
+                }
                 setValue(s.frames, stats.i_displayed_pictures);
                 setValue(s.lostFrames, stats.i_lost_pictures);
                 setValue(s.audioBuffers, stats.i_played_abuffers);
@@ -356,6 +490,15 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                     // VLC can report Ended for an empty payload with a valid duration.
                     // A single real picture may arrive between polls. Cover art doesn't count.
                     updateStats();
+                    // Very short audio can reach Ended before LibVLC publishes
+                    // its decoder counters. Only recheck this ambiguous case,
+                    // in the disposable helper, never on the Opus UI thread.
+                    if (audio && state==libvlc_Ended && !played) {
+                        for (int i=0;i<10 && !played;++i) {
+                            Sleep(15);
+                            updateStats();
+                        }
+                    }
                     const bool picture = !audio && frames && readValue(frames->latest);
                     const bool completed = state == libvlc_Ended && (played || picture);
                     if (hasNext) setValue(s.state,Opening);
@@ -366,16 +509,21 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                     break;
                 }
                 if (state == libvlc_Playing || state == libvlc_Paused) {
-                    if (frames && !audio && GetTickCount64() >= nextAspectCheck) {
+                    if ((frames || extended) && !audio && GetTickCount64() >= nextAspectCheck) {
                         LONG aspect=trackDisplayAspect(vlc,media,player);
-                        if (readValue(frames->displayAspectMillionths) != aspect) {
+                        if (extended && aspect>0) setValue(s.displayAspect,aspect);
+                        if (frames && readValue(frames->displayAspectMillionths) != aspect) {
                             setValue(frames->displayAspectMillionths,aspect);
                             InvalidateRect(target.surface,nullptr,FALSE);
                         }
                         // Check outside the render callbacks, including when late metadata arrives.
                         nextAspectCheck=GetTickCount64()+(aspect > 0 ? 2000 : 250);
                     }
-                    const int nextVolume = readValue(s.volume), nextMute = readValue(s.mute);
+                    const bool wantsPause=readValue(s.pause)!=0;
+                    if(prime && (!wantsPause || state==libvlc_Paused))prime=false;
+                    if(prime && !primeStart)primeStart=GetTickCount64();
+                    const int nextVolume = prime ? 0 : readValue(s.volume);
+                    const int nextMute = prime ? 1 : readValue(s.mute);
                     if (nextVolume != volume && vlc.fn_audio_set_volume(player, nextVolume) == 0) volume = nextVolume;
                     if (nextMute != mute) { vlc.fn_audio_set_mute(player, nextMute); mute = nextMute; }
                     if (supportsRate) {
@@ -388,7 +536,9 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                         }
                         setValue(s.appliedRate,appliedRate);
                     }
-                    const int nextPause = readValue(s.pause);
+                    const bool ready=!prime || (frames ? readValue(frames->latest)>0 : readValue(s.frames)>0) ||
+                                     GetTickCount64()-primeStart>=500;
+                    const int nextPause = wantsPause && ready;
                     if (pause != nextPause) {
                         vlc.fn_media_player_set_pause(player, nextPause);
                         if (!nextPause) timeline.resume();
@@ -430,6 +580,29 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                         setValue(s.lastSeekSeconds,length > 0 ? LONG(shown/1000) : -1);
                         InterlockedIncrement(&s.seekCount);
                     }
+                    // Loop in the helper on the existing clock. Do not count
+                    // automatic returns to A as user-initiated seeks.
+                    if (segment) {
+                        LONG duration=length>0 && length<=LONG_MAX ? LONG(length) : 0;
+                        if (readValue(s.abLength)!=duration) setValue(s.abLength,duration);
+                        LONG command=InterlockedExchange(&s.abCommand,0);
+                        if (command || (a>=0 && (!duration || b>duration))) {
+                            if (!duration || command!=1 || b>=0) a=b=-1;
+                            else if (shown>=0 && shown<duration) {
+                                // Clicking B too early moves A instead of spinning.
+                                if (a<0 || shown-a<250) a=LONG(shown);
+                                else b=LONG(shown);
+                            }
+                            setValue(s.abStart,a);
+                            setValue(s.abEnd,b);
+                        }
+                        if (b>=0 && !nextPause && state==libvlc_Playing && (shown>=b || (shown>=0 && shown<a))) {
+                            shown=a;
+                            vlc.fn_media_player_set_time(player,shown);
+                            timeline.request(shown,now);
+                            InterlockedIncrement(&s.abWraps);
+                        }
+                    }
                     const LONG position = length > 0 && shown >= 0
                         ? static_cast<LONG>(1000.0 * std::min<libvlc_time_t>(shown,length) / length)
                         : static_cast<LONG>(1000 * vlc.fn_media_player_get_position(player));
@@ -443,7 +616,11 @@ static void play(Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,b
                     updateStats();
                     setValue(s.state, state == libvlc_Paused ? Paused : Playing);
                 }
-                Sleep(50);
+                if(!direct) Sleep(50);
+                else if(WaitForSingleObject(request,50)==WAIT_OBJECT_0) {
+                    if(input.retire())SetEvent(released);
+                    break;
+                }
             }
         } else setValue(s.state, MediaError);
         vlc.fn_media_player_stop(player);
@@ -457,13 +634,17 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     int argc{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
     const bool preferCover = argc == 4 && !wcscmp(args[3],L"cover");
-    const bool extended = (argc == 3 || preferCover) && !wcscmp(args[2],L"viewer-v4");
+    const bool segment = (argc==3 || preferCover) && !wcscmp(args[2],L"unified-rc6");
+    const bool extended = segment;
     const bool supportsRate = extended || ((argc == 3 || preferCover) && !wcscmp(args[2],L"rate-v1"));
     HANDLE mapping = (argc == 2 || supportsRate) ? OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, args[1]) : nullptr;
     std::wstring frameName = mapping ? std::wstring(args[1])+L"-frames" : L"";
+    HANDLE request=mapping?OpenEventW(SYNCHRONIZE,FALSE,(std::wstring(args[1])+L"-release").c_str()):nullptr;
+    HANDLE released=request?OpenEventW(EVENT_MODIFY_STATE,FALSE,(std::wstring(args[1])+L"-released").c_str()):nullptr;
     LocalFree(args);
     if (!mapping) return 2;
-    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, extended ? sizeof(Session) : supportsRate ? offsetof(Session,vlcVersion) : offsetof(Session,ratePercent)));
+    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, segment ? sizeof(Session) :
+        extended ? offsetof(Session,abCommand) : supportsRate ? offsetof(Session,vlcVersion) : offsetof(Session,ratePercent)));
     const bool supportsRepeat = s != nullptr;
     // Opus may keep the previous plugin DLL loaded until its open preview is closed.
     if (!s && !supportsRate) s = static_cast<Session*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,offsetof(Session,repeatMode)));
@@ -486,8 +667,11 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
             setValue(s->audioBuffers,0);
             setValue(s->seekable,0);
         }
-        play(vlc,*s,frames,supportsRepeat,supportsRate,preferCover && SUCCEEDED(com),entries[i].c_str(),i+1<entries.size(),extended);
+        play(request,released,vlc,*s,frames,supportsRepeat,supportsRate,preferCover && SUCCEEDED(com),entries[i].c_str(),
+             i+1<entries.size(),extended,segment && entries.size()==1);
     }
+    if(request)CloseHandle(request);
+    if(released)CloseHandle(released);
     if (SUCCEEDED(com)) CoUninitialize();
     if (frames) UnmapViewOfFile(frames);
     if (fm) CloseHandle(fm);
