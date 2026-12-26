@@ -375,7 +375,7 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.7 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.8 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -624,6 +624,13 @@ struct Pane {
         }
         return DefSubclassProc(w,msg,wp,lp);
     }
+    void setSeekPosition(LONG position) {
+        if (position == SendMessageW(seek,TBM_GETPOS,0,0)) return;
+        // The native trackbar can repaint just the old and new thumb. Our
+        // custom fill changes between them too. Coalesce paints on this bar.
+        SendMessageW(seek,TBM_SETPOS,FALSE,position);
+        InvalidateRect(seek,nullptr,FALSE);
+    }
     void cancelSeek() {
         dragging = false;
         if (seek && GetCapture() == seek) ReleaseCapture();
@@ -837,7 +844,7 @@ struct Pane {
                 if (GetCapture()) return 0;
                 SetCapture(w);
                 p->dragging = GetCapture() == w;
-                if (p->dragging) SendMessageW(w,TBM_SETPOS,TRUE,seekFraction(w,GET_X_LPARAM(lp)));
+                if (p->dragging) p->setSeekPosition(seekFraction(w,GET_X_LPARAM(lp)));
                 return 0;
             }
             if (msg == WM_CAPTURECHANGED) p->dragging = false;
@@ -845,7 +852,7 @@ struct Pane {
                 p->cancelSeek();
             if (p->dragging && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
                 const LONG position = seekFraction(w,GET_X_LPARAM(lp));
-                SendMessageW(w,TBM_SETPOS,TRUE,position);
+                p->setSeekPosition(position);
                 if (msg == WM_LBUTTONUP) {
                     if (p->session && GetCapture() == w && IsWindowEnabled(w)) {
                         ++p->pointerSeeks;
@@ -1177,7 +1184,7 @@ struct Pane {
         muted = preference(L"AutoMute",0,1) || preference(L"Mute",0,1);
         SendMessageW(volume,TBM_SETPOS,TRUE,volumeLevel);
         caption(mute,muted ? L"Unmute" : L"Mute");
-        SendMessageW(seek, TBM_SETPOS, TRUE, 0);
+        setSeekPosition(0);
         caption(status,L"Opening...");
         caption(play,L"Pause");
         clockLayout(false);
@@ -1271,9 +1278,7 @@ struct Pane {
         caption(play,retryAvailable ? L"Retry" : state == Finished ? L"Replay" : state == Paused ? L"Play" : L"Pause");
         // The helper clears seekTo only after publishing the new position.
         if (!dragging && GetCapture() != seek && (!live || readValue(session->seekTo) < 0)) {
-            LONG position = readValue(session->position);
-            if (position != SendMessageW(seek,TBM_GETPOS,0,0))
-                SendMessageW(seek,TBM_SETPOS,TRUE,position);
+            setSeekPosition(readValue(session->position));
         }
         if (live) {
             wchar_t buf[80];
@@ -1513,7 +1518,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         if (HIWORD(wp) == BN_CLICKED && LOWORD(wp) == StopId && !p->path.empty()) {
             p->stop();
             p->stopped = true;
-            SendMessageW(p->seek,TBM_SETPOS,TRUE,0);
+            p->setSeekPosition(0);
             p->clockLayout(true);
             caption(p->status,L"Stopped");
             caption(p->endTime,L"--:--");
@@ -1556,8 +1561,10 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         } else if (slider == p->seek && p->session) {
             // Keep native keyboard and accessibility notifications. ENDTRACK
             // repeats the previous position, and pointer input is handled above.
-            if (!p->dragging && LOWORD(wp) != TB_THUMBTRACK && LOWORD(wp) != TB_ENDTRACK)
+            if (!p->dragging && LOWORD(wp) != TB_THUMBTRACK && LOWORD(wp) != TB_ENDTRACK) {
+                InvalidateRect(slider,nullptr,FALSE);
                 p->queueSeek(pos);
+            }
         }
         return 0;
     }
@@ -1586,7 +1593,7 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 7 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 8 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;

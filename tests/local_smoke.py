@@ -795,6 +795,58 @@ def check_volume(path, mode):
             verify(35)
             print(width,"volume clicks, double-click, drag, cancellation and capture loss passed",flush=True)
 
+def check_seek_paint(path):
+    # Sample the actual track after pending paint messages. WM_PRINTCLIENT or
+    # invalidating the whole control here would hide a stale partial repaint.
+    mapping, s = start(path)
+    bar = get(103)
+    wait(lambda: s.seekable and s.duration >= 10 and user.IsWindowEnabled(bar))
+    user.GetDC.argtypes = [W.HWND]
+    user.GetDC.restype = W.HDC
+    user.ReleaseDC.argtypes = [W.HWND, W.HDC]
+    user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    gdi = C.WinDLL("gdi32")
+    gdi.GetPixel.argtypes = [W.HDC, C.c_int, C.c_int]
+    gdi.GetPixel.restype = W.DWORD
+    def check():
+        root.update()
+        thumb, bounds = W.RECT(), W.RECT()
+        send(bar, 0x419, 0, C.addressof(thumb))
+        assert user.GetClientRect(bar, C.byref(bounds))
+        center = (thumb.left + thumb.right)//2
+        dc = user.GetDC(bar)
+        assert dc
+        try:
+            for x in range(8, bounds.right-8, 4):
+                if abs(x-center) <= max(12, bounds.bottom//2):
+                    continue
+                color = gdi.GetPixel(dc, x, bounds.bottom//2)
+                expected = 0xe0a44f if x < center else 0x55504d
+                assert color == expected, (path.suffix, width, s.state, step, center, x, hex(color), hex(expected))
+        finally:
+            user.ReleaseDC(bar, dc)
+    for paused in (True, False):
+        click(101)
+        wait(lambda: s.state == (2 if paused else 1))
+        for width in (680, 220):
+            check_toolbar_width(width)
+            thumb, channel = W.RECT(), W.RECT()
+            send(bar, 0x419, 0, C.addressof(thumb))
+            send(bar, 0x41a, 0, C.addressof(channel))
+            span = thumb.right - thumb.left
+            left, right = channel.left + span//2, channel.right - (span+1)//2
+            for step, pct in enumerate((20, 80, 15, 70, 25, 60), 1):
+                pt = (12 << 16) | (left + (right-left)*pct//100)
+                before = s.seekCount
+                send(bar, 0x201, 1, pt)
+                send(bar, 0x202, 0, pt)
+                check()
+                wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
+                assert s.seekCount == before+1
+                check()
+            print(path.suffix, width, "paused" if paused else "playing", "seek fill passed", flush=True)
+
+
 def check_seek_releases(path):
     # Use the actual Windows trackbar and the player in the SDK host.
     mapping, s = start(path)
@@ -862,6 +914,10 @@ def check_seek_releases(path):
 
 
 try:
+    if os.getenv("OPUS_VLC_REPAINT_TEST"):
+        for sample in (video, second, audio):
+            check_seek_paint(sample)
+        sys.exit(0)
     if os.getenv("OPUS_VLC_VOLUME_TEST"):
         check_volume(audio, os.environ["OPUS_VLC_VOLUME_TEST"])
         sys.exit(0)

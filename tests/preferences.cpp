@@ -59,7 +59,7 @@ int wmain(int argc,wchar_t** argv) {
             check((firstList.empty() || exts==firstList) && exts.find(L";.flac;.wav;")!=std::wstring::npos &&
                 exts.find(L";.mpa")!=std::wstring::npos,"format list survives host capacity change");
             firstList=exts;
-            check(wcsstr(description,L"RC7 Dev 7")!=nullptr,"host lists the development version correctly");
+            check(wcsstr(description,L"RC7 Dev 8")!=nullptr,"host lists the development version correctly");
         }
         WNDCLASSW test{};
         test.lpszClassName=L"TestPrefsActivation";
