@@ -1,4 +1,5 @@
 #include "shared.h"
+#include "seek_clock.h"
 #include "media_types.h"
 #include "planning/report_preview.h"
 #include "report_text.h"
@@ -375,7 +376,7 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.9 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.0 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -675,10 +676,14 @@ struct Pane {
         hoverActive = false;
     }
     void hoverAt(POINT point) {
-        if (!tips || !session || !IsWindowEnabled(seek) || GetCapture() || readValue(session->duration) <= 0) {
+        if (!tips || !session || !IsWindowEnabled(seek) || GetCapture()) {
             hideHover(); return;
         }
-        LONG seconds = MulDiv(seekFraction(seek,point.x),readValue(session->duration),1000);
+        // The loop controls already receive VLC's unrounded duration in ms.
+        std::int64_t length = readValue(session->abLength);
+        if (length <= 0) length = 1000LL * readValue(session->duration);
+        if (length <= 0) { hideHover(); return; }
+        const LONG seconds = LONG(seekTargetMs(length, seekFraction(seek,point.x)) / 1000);
         wchar_t label[40];
         swprintf_s(label,L"%ld:%02ld",seconds/60,seconds%60);
         point.y=0;
@@ -1594,7 +1599,7 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 9 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.0 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;

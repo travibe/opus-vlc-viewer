@@ -495,12 +495,18 @@ def check_rc_controls(s):
     wait(lambda: not text_of(get(173)).startswith("-"))
     send(pane, 0x111, 173, get(173))
     wait(lambda: text_of(get(173)).startswith("-") and not text_of(clock).startswith("-"))
-    channel = W.RECT()
+    thumb, channel = W.RECT(), W.RECT()
+    send(seek, 0x419, 0, C.addressof(thumb))
     send(seek, 0x41a, 0, C.addressof(channel))
-    send(seek, 0x200, 0, (12 << 16) | ((channel.right + channel.left) // 2))
+    span = thumb.right - thumb.left
+    left, right = channel.left + span//2, channel.right - (span+1)//2
+    x = (left + right)//2
+    send(seek, 0x200, 0, (12 << 16) | x)
     tip = user.FindWindowExW(None, None, "tooltips_class32", None)
-    # Top-level tooltip owners may resolve to the host's root on Windows.
-    expected = f"{s.duration//2//60}:{s.duration//2%60:02}"
+    # The middle pixel can be just before halfway on an odd-width track.
+    pos = (1000*(x-left) + (right-left)//2)//(right-left)
+    seconds = s.abLength*pos//1_000_000
+    expected = f"{seconds//60}:{seconds%60:02}"
     user.IsWindowVisible.argtypes = [W.HWND]
     while tip and not (user.IsWindowVisible(tip) and text_of(tip) == expected):
         tip = user.FindWindowExW(None, tip, "tooltips_class32", None)
@@ -681,13 +687,13 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "1.0.0-rc.7-dev.2" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "VLC Media Viewer 1.0.0 x64" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
     assert "Bar presses " in snapshot[0] and "Volume releases " in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)
     print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
 
-def check_hover_hit(bar, point, gesture):
+def check_hover_hit(bar, point, gesture, session):
     # Use only on an isolated test desktop. Direct SendMessage clicks alone
     # bypass Windows hit testing and miss a tooltip covering the seek bar.
     user.FindWindowExW.argtypes = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR]
@@ -723,7 +729,13 @@ def check_hover_hit(bar, point, gesture):
             assert rect.bottom - rect.top > 28, "enlarged tooltip was not exercised"
             assert user.WindowFromPoint(cursor) == bar, "timestamp stole the click"
             assert rect.bottom <= bounds.top or rect.top >= bounds.bottom, "overlaps seek bar"
+        label = text_of(tip)
         gesture(point & 65535, point & 65535)
+        target = session.lastSeekSeconds
+        assert label == f"{target//60}:{target%60:02}", (label, target, session.abLength)
+        send(pane, 0x113, 2, 0)
+        elapsed = text_of(get(105)).split()[0]
+        assert elapsed == f"{target//60:02}:{target%60:02}", (label, elapsed, target)
         # Native fade-out can outlast the click. Its window must stay inert.
         assert user.WindowFromPoint(cursor) == bar
         assert send(tip, 0x84, 0, ((cursor.y & 65535) << 16) | (cursor.x & 65535)) == -1
@@ -851,7 +863,23 @@ def check_seek_paint(path):
                 wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
                 assert s.seekCount == before+1
                 check()
-            print(path.suffix, width, "paused" if paused else "playing", "seek fill passed", flush=True)
+            # Grab the knob, reverse direction twice and verify the actual pixels
+            # while held. Only release should send a new request to the helper.
+            before = s.seekCount
+            start_x = left + round((right-left)*send(bar, 0x400, 0, 0)/1000)
+            send(bar, 0x201, 1, (12 << 16) | start_x)
+            for pct in (24, 82, 37):
+                x = left + (right-left)*pct//100
+                send(bar, 0x200, 1, (12 << 16) | x)
+                check()
+                pos = send(bar, 0x400, 0, 0)
+                assert abs(left + round((right-left)*pos/1000) - x) <= 1
+                assert s.seekCount == before
+            send(bar, 0x202, 0, (12 << 16) | x)
+            wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
+            assert s.seekCount == before+1
+            check()
+            print(path.suffix, width, "paused" if paused else "playing", "seek fill and drag passed", flush=True)
 
 
 def check_seek_releases(path):
@@ -886,7 +914,11 @@ def check_seek_releases(path):
             wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
             assert s.seekCount == before+1 and abs(s.position-expected) <= 2
         if os.getenv("OPUS_VLC_HOVER_TEST"):
-            check_hover_hit(bar, point(mid), gesture)
+            check_hover_hit(bar, point(mid), gesture, s)
+            # Exercise pixels on both sides of a whole second, including
+            # fractions where rounding to the nearest second would be wrong.
+            for x in (left+(right-left)*14//100, left+(right-left)*15//100, right-1):
+                check_hover_hit(bar, point(x), gesture, s)
             print(f"{path.suffix} width {width}: enlarged tooltip and click passed", flush=True)
         else:
             gesture(mid, mid)

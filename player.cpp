@@ -565,8 +565,7 @@ static void play(HANDLE request,HANDLE released,Vlc& vlc,Session& s,PreviewFrame
                         seek = std::clamp(seek, 0L, 1000L);
                         if (length > 0) {
                             // Use the same absolute clock as wheel seeking.
-                            // Avoid overflowing on malformed duration metadata.
-                            shown = std::min(length - 1, (length / 1000) * seek + (length % 1000) * seek / 1000);
+                            shown = seekTargetMs(length, seek);
                             vlc.fn_media_player_set_time(player,shown);
                             timeline.request(shown,now);
                         } else vlc.fn_media_player_set_position(player, seek / 1000.f);

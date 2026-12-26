@@ -1,19 +1,19 @@
 # VLC Media Viewer for Directory Opus
 
-[![Latest release, including release candidates](https://img.shields.io/github/v/release/travibe/opus-vlc-viewer?include_prereleases&sort=semver&label=latest%20release&color=9b4b14)](https://github.com/travibe/opus-vlc-viewer/releases)
-[![ZIP downloads across all releases](https://img.shields.io/github/downloads/travibe/opus-vlc-viewer/total?label=ZIP%20downloads&color=27756C)](https://github.com/travibe/opus-vlc-viewer/releases)
+[![Latest stable release](https://img.shields.io/github/v/release/travibe/opus-vlc-viewer?sort=semver&label=stable&color=9b4b14)](https://github.com/travibe/opus-vlc-viewer/releases)
+[![Asset downloads across all releases](https://img.shields.io/github/downloads/travibe/opus-vlc-viewer/total?label=downloads&color=27756C)](https://github.com/travibe/opus-vlc-viewer/releases)
 
 **Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. You can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-**[Download 1.0 RC6 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.6/OpusVlcViewer-1.0.0-rc.6-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0-rc.6.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
+**[Download 1.0.0 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0/OpusVlcViewer-1.0.0-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
-**New in RC6.** [Three video rendering modes](#choose-a-video-renderer) in one download. GPU acceleration is off by default. The new controls include a dark VLC-style toolbar, A–B looping, two clocks and an orange cone when you stop. Right-click the picture to change viewer settings or review an editable problem report. The viewer can also find VLC in a registered custom folder.
+**Version 1.0.0** brings together the dark playback controls, A–B loops, media details and [three rendering modes](#choose-a-video-renderer). Standard is the default. GPU playback is optional.
+
+**Upgrading from RC6?** This build addresses a Preferences window that could leave Opus stuck. It also keeps the blue seek bar in sync with the knob as you drag or jump between points. Hover over a spot to see the whole second you'll seek to. [What changed and what we tested](downloads/v1.0.0.md)
 
 [![RC6 stopped with the orange cone, dark toolbar and volume meter](docs/images/rc6-stopped.png)](docs/images/rc6-stopped.png)
 
-**From RC5.** Clicks and drags use the point where you release the mouse, even on the slider handle. The bar holds its position while the player processes the request. [Help test the fix for intermittent clicks](https://github.com/travibe/opus-vlc-viewer/issues/1).
-
-**From RC4.** Right-click Play or the picture to switch audio tracks, select subtitles or open playback diagnostics. Press **E** to step forward one frame. RC4 also improves seeking, repeat recovery, resizing and repeated metadata lookups. The viewer now reads metadata only. Opus and other providers handle edits.
+Right-click Play or the picture to change viewer settings, pick audio tracks or subtitles, or review a problem report. Reports stay local until you choose to share them.
 
 ## Antivirus review update · December 18, 2026
 
@@ -23,13 +23,13 @@
 - **Symantec (Broadcom), December 14** — Closed the review with “Detection Removed.” The SHA-256 in the response matches the RC3 helper.
 - **Microsoft, December 12** — Classified the file as “Not malware” and said it removed the detection. Cloud and client checks still showed as pending when I checked that day.
 
-These reviews cover only the RC3 helper. I haven’t verified a fresh VirusTotal scan since the final response. RC4, RC5 and RC6 use different executables. The RC6 plugin and player are unsigned.
+The reviews above apply only to the RC3 helper. The 1.0.0 viewer and player are different, unsigned binaries. A matching SHA-256 confirms that you downloaded the published file. It does not establish that the file is safe.
 
 The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps.
 
 [The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
 
-If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the RC6 ZIP checksum](downloads/v1.0.0-rc.6.md#download-verification).
+If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the 1.0.0 ZIP checksum](downloads/v1.0.0.md#download-verification).
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
@@ -43,15 +43,15 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 ## Install or upgrade
 
-You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html). Use a trusted machine-wide VLC installation in a protected folder. RC6 checks the registered install directory, App Paths and uninstall location on fixed local drives, then the standard Program Files folder. It skips network paths and junctions. Portable and per-user installs are outside that search. The plugin and helper are unsigned.
+You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html). Use a trusted machine-wide VLC installation in a protected folder. The helper checks the registered install directory, App Paths and uninstall location on fixed local drives, then the standard Program Files folder. It skips network paths and junctions. Portable and per-user installs are outside that search. The plugin and helper are unsigned.
 
-1. [Download the RC6 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0-rc.6/OpusVlcViewer-1.0.0-rc.6-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
-2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`.
+1. [Download the 1.0.0 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0/OpusVlcViewer-1.0.0-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`. If upgrading, back up both existing plugin files and the entire OpusVlc folder outside Viewers.
 3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
 4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
 5. Open the viewer pane and select a local video or music file. Right-click Play or the picture and choose **Viewer settings**. You can also select **VLC Media Viewer** in the same preferences panel and click **Configure**.
 
-**To switch back**, re-enable **Video & Audio** and uncheck **VLC Media Viewer**. To uninstall, fully exit Opus and remove only the two files and the subfolder you copied in step 3.
+**To switch back**, re-enable **Video & Audio** and uncheck **VLC Media Viewer**. To roll back, fully exit Opus and restore both plugin files and the OpusVlc folder together. To uninstall, move those three items outside Viewers while Opus is closed.
 
 ## Try it in a folder
 
@@ -127,15 +127,13 @@ XML ASX playlists can open local media entries with relative paths. Web links, n
 
 </details>
 
-## Help test RC6
+## Feedback and problem reports
 
-Try a short A–B loop on a video and a music file. If you installed VLC outside Program Files, please let me know whether the viewer found it. You can leave out the folder name.
+If you run into trouble, right-click Play or the picture and choose **Report a problem / playback diagnostics**. Tell me which file type you tried, how to repeat the problem and what happened.
 
 Reports stay local. The automatic fields cover versions, file type, player state, timing, playback settings and counters. They omit filenames, paths, titles, account and device names, raw errors and memory dumps. Review any details you add. Save creates a new UTF-8 text file. Clipboard history, synchronization and saved files can retain copies. Discard closes the draft. **Open GitHub** asks first and opens a public issue form without attaching your text. GitHub receives a page visit. Paste only what you want public under your account.
 
-If clicking misses, right-click Play or the picture, choose **Report a problem / playback diagnostics** and review the text before sharing it on [issue #1](https://github.com/travibe/opus-vlc-viewer/issues/1). **Bar releases** counts completed pointer gestures. **Seek requests** includes other controls and can combine rapid clicks.
-
-If you see a seek problem, please mention the time you clicked and where playback actually landed. If you give this a shot, I'd especially like to know how selecting and dragging files feels while a video plays. Do you still get your usual media details with **Video & Audio** turned off?
+If a seek misses, please include whether the file was paused, the time you clicked and where playback landed. **Bar releases** counts completed pointer gestures. **Seek requests** includes other controls and can combine rapid clicks. [Intermittent seeking](https://github.com/travibe/opus-vlc-viewer/issues/1) and [Preferences and dragging](https://github.com/travibe/opus-vlc-viewer/issues/2) have separate threads.
 
 - [Share feedback, ask a question or suggest a feature](https://github.com/travibe/opus-vlc-viewer/discussions).
 - [Report a bug](https://github.com/travibe/opus-vlc-viewer/issues/new). Include your Opus and VLC versions, file type, codec if known, and what you were doing. Please leave private paths and personal media out of public reports.
@@ -179,7 +177,7 @@ On one PC running Directory Opus 13.25.7, the installed Beta 3 viewer opened an 
 
 ## Roadmap
 
-Next up are everyday browsing performance, slower storage, language labels for tracks and testing on more display setups. Feedback from another PC would help confirm the seek changes.
+Next up are everyday browsing performance, slower storage, language labels for tracks and testing on more display setups. Please keep reporting delays when selecting files, resizing the pane or moving files after playback.
 
 <details>
 <summary>Completed features by release</summary>
@@ -202,10 +200,11 @@ Next up are everyday browsing performance, slower storage, language labels for t
 16. ~~Add editable reports, manual retry, viewer settings during playback and registered custom VLC folders.~~ 1.0 RC6
 17. ~~Add the dark transport controls, separate clocks, volume meter, stopped cone and A–B loops.~~ 1.0 RC6
 18. ~~Ship Standard, Automatic and Hardware Accelerated playback in one package with a saved preference and fallback.~~ 1.0 RC6
+19. ~~Improve Preferences reopening, dragging, repeated seeks, hover timing and volume adjustment.~~ 1.0.0
 
 </details>
 
-Each beta gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
+Each release gets a rapid file-switching check. Bugs that freeze Opus or interrupt browsing take priority over the next feature.
 
 ## Build from source
 

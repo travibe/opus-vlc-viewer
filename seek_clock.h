@@ -2,6 +2,14 @@
 #include <algorithm>
 #include <cstdint>
 
+// Both the hover label and VLC seek use the same millisecond target.
+// Split the product so even a malformed 64-bit duration cannot overflow.
+constexpr std::int64_t seekTargetMs(std::int64_t length, long position) {
+    if (length <= 0 || position <= 0) return 0;
+    if (position >= 1000) return length - 1;
+    return (length / 1000) * position + (length % 1000) * position / 1000;
+}
+
 // LibVLC can briefly report the pre-seek clock even after reporting the new time.
 // During settling, advance only within the range reachable from the latest seek.
 struct SeekClock {

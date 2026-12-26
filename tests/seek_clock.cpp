@@ -2,6 +2,12 @@
 #include <cassert>
 
 int main() {
+    static_assert(seekTargetMs(20000, 140) / 1000 == 2);
+    static_assert(seekTargetMs(20000, 150) / 1000 == 3);
+    static_assert(seekTargetMs(20900, 480) / 1000 == 10);
+    static_assert(seekTargetMs(20000, 1000) == 19999);
+    static_assert(seekTargetMs(0, 1000) == 0);
+    static_assert(seekTargetMs(INT64_MAX, 500) == INT64_MAX / 2);
     SeekClock clock;
     clock.request(30000, 1000);
     assert(clock.sample(30000, 1050) == 30000);
