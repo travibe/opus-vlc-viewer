@@ -3,6 +3,7 @@
 #include "performance.cpp"
 #undef wmain
 #include "../renderer_health.h"
+#include <thread>
 
 static int failures;
 static void check(bool ok, const char* what) {
@@ -39,11 +40,66 @@ int wmain(int argc,wchar_t** argv) {
         auto route=reinterpret_cast<PFNDVPCONFIGUREISDIALOGMESSAGEW>(GetProcAddress(lib,"DVP_ConfigureIsDialogMessageW"));
         auto create=reinterpret_cast<PFNDVPCREATEVIEWER>(GetProcAddress(lib,"DVP_CreateViewer"));
         auto done=reinterpret_cast<PFNDVPUNINIT>(GetProcAddress(lib,"DVP_Uninit"));
-        require(configure&&create&&done,"exports");
-        HWND host=CreateWindowW(L"STATIC",L"Mock Preferences",WS_OVERLAPPEDWINDOW|WS_VISIBLE,0,0,650,450,nullptr,nullptr,nullptr,nullptr);
+        require(configure&&route&&create&&done,"exports");
+        auto identify=reinterpret_cast<PFNDVPIDENTIFYW>(GetProcAddress(lib,"DVP_IdentifyW"));
+        require(identify!=nullptr,"identify");
+        // Exercise bounded buffers on both sides of the documented 13.25
+        // increase. These capacities are test values, not a host fingerprint.
+        std::wstring firstList;
+        for (UINT n : {256u,4096u}) {
+            VIEWERPLUGININFOW info{};
+            info.cbSize=n==256 ? VIEWERPLUGININFOW_V1_SIZE : sizeof(info);
+            wchar_t label[64]{}, description[128]{};
+            std::vector<wchar_t> list(n+1,L'!');
+            info.lpszHandleExts=list.data(); info.cchHandleExtsMax=n;
+            info.lpszName=label; info.cchNameMax=64;
+            info.lpszDescription=description; info.cchDescriptionMax=128;
+            require(identify(&info) && list[n]==L'!' && wcsnlen(list.data(),n)<n,"bounded identification");
+            std::wstring exts=list.data();
+            check((firstList.empty() || exts==firstList) && exts.find(L";.flac;.wav;")!=std::wstring::npos &&
+                exts.find(L";.mpa")!=std::wstring::npos,"format list survives host capacity change");
+            firstList=exts;
+            check(wcsstr(description,L"RC7 Dev 7")!=nullptr,"host lists the development version correctly");
+        }
+        WNDCLASSW test{};
+        test.lpszClassName=L"TestPrefsActivation";
+        test.hInstance=GetModuleHandleW(nullptr);
+        test.lpfnWndProc=[](HWND h,UINT msg,WPARAM wp,LPARAM lp)->LRESULT {
+            if (msg==WM_MOUSEACTIVATE) return MA_ACTIVATEANDEAT;
+            return DefWindowProcW(h,msg,wp,lp);
+        };
+        require(RegisterClassW(&test)!=0,"test class");
+        HWND host=CreateWindowW(test.lpszClassName,L"Mock Preferences",WS_OVERLAPPEDWINDOW|WS_VISIBLE,0,0,650,450,nullptr,nullptr,nullptr,nullptr);
         HWND page=CreateWindowW(L"STATIC",L"Plugins",WS_CHILD|WS_VISIBLE,0,0,600,420,host,nullptr,nullptr,nullptr);
         HWND opener=CreateWindowW(L"BUTTON",L"Configure",WS_CHILD|WS_VISIBLE|WS_TABSTOP,8,8,90,22,page,nullptr,nullptr,nullptr);
         require(opener!=nullptr,"host");
+        // Model Opus running Configure on a separate dialog thread. The
+        // normal host pump discards WM_QUIT, so check it explicitly here.
+        for(int action : {IDCANCEL,IDOK,0}) {
+            bool quit=false, closed=false;
+            std::thread worker([&] {
+                if(!SetThreadDesktop(desk)) return;
+                HWND w=configure(page,host,123);
+                if(!w) return;
+                PostMessageW(w,action ? WM_COMMAND : WM_CLOSE,action,0);
+                const auto end=GetTickCount64()+1000;
+                MSG msg{};
+                while (GetTickCount64()<end) {
+                    if (!PeekMessageW(&msg,nullptr,0,0,PM_REMOVE)) {
+                        MsgWaitForMultipleObjectsEx(0,nullptr,10,QS_ALLINPUT,MWMO_INPUTAVAILABLE);
+                        continue;
+                    }
+                    if (msg.message==WM_QUIT) { quit=msg.wParam==0; break; }
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+                closed=!IsWindow(w);
+                if (!closed) DestroyWindow(w);
+            });
+            while(WaitForSingleObject(worker.native_handle(),0)==WAIT_TIMEOUT) pump(1);
+            worker.join();
+            check(quit && closed && IsWindowEnabled(host),"dedicated Configure loop exits and host remains usable");
+        }
         auto open=[&]() {
             SetActiveWindow(host); SetFocus(opener);
             HWND w=configure(page,host,123); pump(2);
@@ -60,7 +116,10 @@ int wmain(int argc,wchar_t** argv) {
         check(first==second && IsDlgButtonChecked(second,201)==BST_UNCHECKED,"second Configure reuses unsaved dialog");
         if(second!=first) DestroyWindow(second);
         SetActiveWindow(first); SetFocus(GetDlgItem(first,201));
-        SendMessageW(first,WM_COMMAND,IDCANCEL,0); pump(2);
+        SendMessageW(first,WM_COMMAND,IDCANCEL,0);
+        MSG unexpected{};
+        check(PeekMessageW(&unexpected,nullptr,WM_QUIT,WM_QUIT,PM_REMOVE),"nested Configure loop exits even after owner re-enabled");
+        pump(2);
         check(!IsWindow(first)&&IsWindowEnabled(host),"Cancel closes");
         check(GetActiveWindow()==host && GetFocus()==opener,"focus returned to Configure");
         HWND d=open();
@@ -109,11 +168,104 @@ int wmain(int argc,wchar_t** argv) {
         d=open();
         EnableWindow(host,FALSE);
         SendMessageW(d,WM_CLOSE,0,0);
+        check(PeekMessageW(&unexpected,nullptr,WM_QUIT,WM_QUIT,PM_REMOVE) && !unexpected.wParam,
+              "nested Configure loop exits on same-thread close");
         check(!IsWindowEnabled(host),"host-owned disabled state preserved");
         EnableWindow(host,TRUE);
+        // Windows owns a popup through the top-level window even when the
+        // SDK passes a nested page. A repeated Configure must remain usable.
+        d=open();
+        SetActiveWindow(host);
+        ShowWindow(d,SW_HIDE);
+        auto restored=configure(page,host,123);
+        pump(5);
+        check(restored==d && IsWindowVisible(restored) && GetActiveWindow()==restored,
+              "Configure restores a hidden settings dialog");
+        SendMessageW(restored,WM_CLOSE,0,0);
+        d=open();
+        CheckDlgButton(d,201,BST_CHECKED);
+        HWND oldPage=page;
+        DestroyWindow(oldPage);
+        page=CreateWindowW(L"STATIC",L"Plugins",WS_CHILD|WS_VISIBLE,0,0,600,420,host,nullptr,nullptr,nullptr);
+        opener=CreateWindowW(L"BUTTON",L"Configure",WS_CHILD|WS_VISIBLE|WS_TABSTOP,8,8,90,22,page,nullptr,nullptr,nullptr);
+        require(opener && page!=oldPage,"replacement page");
+        auto current=open();
+        check(current==d && IsDlgButtonChecked(current,201)==BST_CHECKED,
+              "rebuilt page reconnects to one dialog with unsaved choices");
+        SetActiveWindow(current);
+        SetFocus(GetDlgItem(current,201));
+        SendDlgItemMessageW(current,IDOK,BM_CLICK,0,0);
+        pump(5);
+        check(!IsWindow(d) && GetFocus()==opener && IsWindowEnabled(host),
+              "OK leaves no orphan and returns to the current Configure button");
+        if(IsWindow(d)) DestroyWindow(d);
+        d=open();
+        check(IsDlgButtonChecked(d,201)==BST_CHECKED,"reopen after OK retains edited choice");
+        CheckDlgButton(d,201,BST_UNCHECKED);
+        SendDlgItemMessageW(d,IDOK,BM_CLICK,0,0);
+        // Exercise the nested control while it owns mouse capture.
+        d=open();
+        SendDlgItemMessageW(d,216,CB_SHOWDROPDOWN,TRUE,0);
+        SendMessageW(d,WM_CLOSE,0,0);
+        check(!IsWindow(d) && !GetCapture() && IsWindowEnabled(host),
+              "closing with renderer list open releases capture");
+        d=open();
+        SendMessageW(d,WM_COMMAND,IDCANCEL,0);
+        check(!IsWindow(d) && IsWindowEnabled(host),"reopen after dropdown close");
+        // Simulate a Preferences host hiding the modeless plugin window
+        // during Apply/Cancel. The host waits for the returned HWND to die.
+        // Only the host owns the Lister's checkmark and X.
+        HWND lister=CreateWindowW(L"STATIC",L"Test Lister",WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+            0,0,400,200,nullptr,nullptr,nullptr,nullptr);
+        require(lister!=nullptr,"lister");
+        for (int action : {IDOK,IDCANCEL}) {
+            HWND command=CreateWindowW(L"BUTTON",L"Host action",WS_CHILD|WS_VISIBLE,0,0,60,20,
+                lister,reinterpret_cast<HMENU>(static_cast<INT_PTR>(action)),nullptr,nullptr);
+            require(command!=nullptr,"host button");
+            d=open();
+            CheckDlgButton(d,201,BST_CHECKED);
+            SetActiveWindow(lister);
+            SetFocus(command);
+            MSG hostKey{command,WM_KEYDOWN,VK_RETURN,1};
+            check(!route(d,&hostKey) && IsWindow(d),"title bar input belongs to host");
+            ShowWindow(d,SW_HIDE);
+            MSG stale{GetDlgItem(d,201),WM_KEYDOWN,VK_TAB,1};
+            check(!route(d,&stale),"hidden popup ignores queued dialog keys");
+            pump(12);
+            check(!IsWindow(d),"explicitly dismissed popup releases configuration handle");
+            check(IsWindowEnabled(host) && IsWindowEnabled(lister) && GetFocus()==command,
+                  "host action retains focus and enabled state");
+            if(IsWindow(d)) DestroyWindow(d);
+            DestroyWindow(command);
+            d=open();
+            check(IsDlgButtonChecked(d,201)==BST_UNCHECKED,"reopen after host action preserves last saved value");
+            SendMessageW(d,WM_CLOSE,0,0);
+        }
+        DestroyWindow(lister);
+        d=open();
+        ShowWindow(host,SW_MINIMIZE);
+        pump(10);
+        ShowWindow(host,SW_RESTORE);
+        check(IsWindow(d) && IsWindowVisible(d),"owner minimization is not dismissal");
+        SendMessageW(d,WM_CLOSE,0,0);
+        pump(2);
         RECT rect{0,0,600,400};
         HWND pane=create(host,&rect,4);
         require(pane!=nullptr,"pane");
+        for (int id : {103,104}) {
+            HWND bar=GetDlgItem(pane,id);
+            require(bar!=nullptr,"bar");
+            EnableWindow(bar,TRUE);
+            const auto click=MAKELPARAM(HTCLIENT,WM_LBUTTONDOWN);
+            check(SendMessageW(bar,WM_MOUSEACTIVATE,reinterpret_cast<WPARAM>(host),click)==MA_ACTIVATE,
+                  "first left click reaches inactive slider");
+            SetCapture(opener);
+            SendMessageW(bar,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(15,10));
+            check(GetCapture()==opener,"host drag keeps capture");
+            ReleaseCapture();
+            check(SendMessageW(bar,WM_MOUSEACTIVATE,reinterpret_cast<WPARAM>(host),
+                  MAKELPARAM(HTCLIENT,WM_RBUTTONDOWN))==MA_ACTIVATEANDEAT,"leave other activation to host");
+        }
         // Opus queries capabilities before the user opens any settings popup.
         const auto caps=SendMessageW(pane,DVPLUGINMSG_GETCAPABILITIES,0,0);
         const bool dialogs=(caps & VPCAPABILITY_HASDIALOGS)!=0;
@@ -137,6 +289,7 @@ int wmain(int argc,wchar_t** argv) {
             CheckDlgButton(d,201,BST_CHECKED);
             check(dialogKey(GetFocus(),VK_ESCAPE)&&!IsWindow(d)&&!GetPropW(pane,L"OpusVlcViewer.Settings"),
                 "pane Escape and cleanup");
+            check(!PeekMessageW(&unexpected,nullptr,WM_QUIT,WM_QUIT,PM_REMOVE),"pane dismissal never quits host loop");
             if(IsWindow(d)) DestroyWindow(d);
             require(SendMessageW(pane,WM_COMMAND,113,0)!=0,"enter fullscreen");
             d=popup();

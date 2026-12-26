@@ -510,6 +510,7 @@ def check_rc_controls(s):
     for i, rate in enumerate((50, 75, 100, 125, 150, 200)):
         send(pane, 0x111, 114+i, 0)
         wait(lambda: s.appliedRate == rate)
+        assert text_of(speed) == f"{rate/100:g}\u00d7", "bad playback speed label"
     send(fullscreen_button, 0xf5, 0, 0)
     full = user.GetParent(s.surface)
     assert full != pane and full == user.GetParent(fullscreen_button)
@@ -680,10 +681,119 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "1.0.0-rc.6" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "1.0.0-rc.7-dev.2" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert "Bar presses " in snapshot[0] and "Volume releases " in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)
     print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
+
+def check_hover_hit(bar, point, gesture):
+    # Use only on an isolated test desktop. Direct SendMessage clicks alone
+    # bypass Windows hit testing and miss a tooltip covering the seek bar.
+    user.FindWindowExW.argtypes = [W.HWND, W.HWND, W.LPCWSTR, W.LPCWSTR]
+    user.FindWindowExW.restype = W.HWND
+    user.GetWindowThreadProcessId.argtypes = [W.HWND, C.POINTER(W.DWORD)]
+    user.WindowFromPoint.argtypes = [W.POINT]
+    user.WindowFromPoint.restype = W.HWND
+    user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    user.IsWindowVisible.argtypes = [W.HWND]
+    rect, bounds = W.RECT(), W.RECT()
+    assert user.GetWindowRect(bar, C.byref(bounds))
+    cursor = W.POINT(bounds.left + (point & 65535), bounds.top + (point >> 16))
+    assert user.WindowFromPoint(cursor) == bar, "test needs an unobstructed pane"
+    send(bar, 0x200, 0, point)
+    tip, pid = None, W.DWORD()
+    while True:
+        tip = user.FindWindowExW(None, tip, "tooltips_class32", None)
+        assert tip, "missing tracked tooltip"
+        user.GetWindowThreadProcessId(tip, C.byref(pid))
+        if pid.value == os.getpid() and user.IsWindowVisible(tip):
+            break
+    send(bar, 0x2a3, 0, 0)
+    gdi = C.WinDLL("gdi32")
+    gdi.CreateFontW.restype = W.HANDLE
+    font = gdi.CreateFontW(-44, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0, "Segoe UI")
+    assert font
+    old = send(tip, 0x31, 0, 0)
+    try:
+        send(tip, 0x30, font, 1)
+        for _ in range(8):
+            send(bar, 0x200, 0, point)
+            assert user.IsWindowVisible(tip) and user.GetWindowRect(tip, C.byref(rect))
+            assert rect.bottom - rect.top > 28, "enlarged tooltip was not exercised"
+            assert user.WindowFromPoint(cursor) == bar, "timestamp stole the click"
+            assert rect.bottom <= bounds.top or rect.top >= bounds.bottom, "overlaps seek bar"
+        gesture(point & 65535, point & 65535)
+        # Native fade-out can outlast the click. Its window must stay inert.
+        assert user.WindowFromPoint(cursor) == bar
+        assert send(tip, 0x84, 0, ((cursor.y & 65535) << 16) | (cursor.x & 65535)) == -1
+        gesture((point & 65535)+1, (point & 65535)+1)
+        wait(lambda: not user.IsWindowVisible(tip), 1)
+    finally:
+        send(bar, 0x2a3, 0, 0)
+        send(tip, 0x30, old, 1)
+        gdi.DeleteObject(W.HANDLE(font))
+
+def check_volume(path, mode):
+    # Only touch the process-local test hive. Never raise actual output.
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\OpusVlcViewer", 0, winreg.KEY_SET_VALUE) as prefs:
+        for key, value in (("Wheel", 2), ("AutoMute", 1), ("Volume", 60)):
+            winreg.SetValueEx(prefs, key, 0, winreg.REG_DWORD, value)
+    mapping, s = start(path)
+    bar = get(104)
+    user.GetCapture.restype = W.HWND
+    user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    user.ClientToScreen.argtypes = [W.HWND, C.POINTER(W.POINT)]
+    user.GetUpdateRect.argtypes = [W.HWND, C.POINTER(W.RECT), W.BOOL]
+    user.UpdateWindow.argtypes = [W.HWND]
+    user.SetFocus.argtypes = [W.HWND]
+    assert s.mute == 1 and s.volume == 60
+    for width in (680, 220):
+        check_toolbar_width(width)
+        rect = W.RECT()
+        assert user.GetClientRect(bar, C.byref(rect))
+        def pos(percent):
+            return ((rect.bottom // 2) << 16) | round((rect.right-1)*percent/100)
+        def verify(target):
+            actual = send(bar, 0x400, 0, 0)
+            assert abs(target-actual) <= 1 and s.volume == actual and s.mute == 1, (target,actual,s.volume)
+        if mode == "volumewheel":
+            pt = W.POINT(10,10)
+            assert user.ClientToScreen(pane,C.byref(pt))
+            user.SetFocus(s.surface)
+            for delta, target in ((-360,45), (360,60)):
+                user.UpdateWindow(bar)
+                send(pane,base+22,(delta & 65535)<<16,(pt.x&65535)|((pt.y&65535)<<16))
+                verify(target)
+                dirty = W.RECT()
+                assert user.GetUpdateRect(bar,C.byref(dirty),False), "no full meter redraw queued"
+                assert (dirty.left,dirty.top,dirty.right,dirty.bottom)==(0,0,rect.right,rect.bottom)
+            print(width,"wheel 60 to 45 to 60 covered the whole meter without hovering",flush=True)
+        else:
+            user.SetFocus(s.surface)
+            for n, target in enumerate((82, 13, 48, 100, 0)):
+                send(bar,0x203 if n==2 else 0x201,1,pos(target))
+                assert user.GetCapture()==bar
+                send(bar,0x202,0,pos(target))
+                assert user.GetCapture()!=bar
+                verify(target)
+            send(bar,0x201,1,pos(25))
+            send(bar,0x200,1,pos(70))
+            verify(70)
+            send(bar,0x202,0,pos(35))
+            verify(35)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r"Software\OpusVlcViewer") as prefs:
+                assert winreg.QueryValueEx(prefs,"Volume")[0] == s.volume
+            send(bar,0x201,1,pos(88))
+            send(bar,0x1f,0,0)
+            send(bar,0x202,0,pos(60))
+            assert user.GetCapture()!=bar
+            verify(35)
+            send(bar,0x201,1,pos(20))
+            user.ReleaseCapture()
+            send(bar,0x202,0,pos(85))
+            verify(35)
+            print(width,"volume clicks, double-click, drag, cancellation and capture loss passed",flush=True)
 
 def check_seek_releases(path):
     # Use the actual Windows trackbar and the player in the SDK host.
@@ -716,7 +826,11 @@ def check_seek_releases(path):
             assert abs(send(bar, 0x400, 0, 0)-expected) <= 1, (width, expected, s.position)
             wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
             assert s.seekCount == before+1 and abs(s.position-expected) <= 2
-        gesture(mid, mid)
+        if os.getenv("OPUS_VLC_HOVER_TEST"):
+            check_hover_hit(bar, point(mid), gesture)
+            print(f"{path.suffix} width {width}: enlarged tooltip and click passed", flush=True)
+        else:
+            gesture(mid, mid)
         gesture(mid+3, mid+3)  # Inside the old thumb
         gesture(mid, mid-2, 0x203)  # WM_LBUTTONDBLCLK
         gesture(left, right-6)
@@ -748,6 +862,12 @@ def check_seek_releases(path):
 
 
 try:
+    if os.getenv("OPUS_VLC_VOLUME_TEST"):
+        check_volume(audio, os.environ["OPUS_VLC_VOLUME_TEST"])
+        sys.exit(0)
+    if os.getenv("OPUS_VLC_DTS_TEST"):
+        check_seek_releases(copy_sample(3, Path(os.environ["OPUS_VLC_DTS_TEST"])))
+        sys.exit(0)
     if os.getenv("OPUS_VLC_TEST_SWITCH"):
         check_renderers()
         sys.exit(0)

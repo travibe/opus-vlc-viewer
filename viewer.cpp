@@ -23,7 +23,7 @@ static HINSTANCE module;
 static constexpr UINT_PTR ClickTimer = 3;
 static const wchar_t fullscreenClass[] = L"OpusVlcFullscreen";
 static constexpr int rates[] = {50,75,100,125,150,200};
-static constexpr const wchar_t* rateLabels[] = {L"0.5Ã—",L"0.75Ã—",L"1Ã—",L"1.25Ã—",L"1.5Ã—",L"2Ã—"};
+static constexpr const wchar_t* rateLabels[] = {L"0.5\u00D7",L"0.75\u00D7",L"1\u00D7",L"1.25\u00D7",L"1.5\u00D7",L"2\u00D7"};
 static const wchar_t windowClass[] = L"OpusVlcViewer01";
 static constexpr wchar_t settingsKey[] = L"Software\\OpusVlcViewer";
 static DWORD preference(const wchar_t* name, DWORD fallback, DWORD maximum) {
@@ -41,6 +41,8 @@ static Renderer rendererPreference(){
     return static_cast<Renderer>(preference(L"Renderer",Standard,Hardware));
 }
 static constexpr UINT rendererChanged=WM_APP+207;
+static constexpr UINT finishHiddenConfig=WM_APP+208;
+static constexpr wchar_t configLoop[] = L"OpusVlcViewer.ConfigLoop";
 static constexpr int seekSteps[] = {1, 2, 5, 10, 15, 30, 60};
 static int seekStep() {
     return seekSteps[preference(L"SeekStep", 2, _countof(seekSteps)-1)];
@@ -52,7 +54,8 @@ struct SettingsLaunch { HWND source, focus, pane, existing; };
 static BOOL routeSettings(HWND dialog, MSG* msg) {
     // Opus also passes messages for Preferences and other windows.
     return dialog && msg && msg->message>=WM_KEYFIRST && msg->message<=WM_KEYLAST &&
-        GetPropW(dialog,settingsOwner) && (msg->hwnd==dialog || IsChild(dialog,msg->hwnd)) &&
+        GetPropW(dialog,settingsOwner) && IsWindowVisible(dialog) && IsWindowEnabled(dialog) &&
+        (msg->hwnd==dialog || IsChild(dialog,msg->hwnd)) &&
         IsDialogMessageW(dialog,msg);
 }
 static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
@@ -89,6 +92,21 @@ static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp
         }
         return TRUE;
     }
+    if (msg==WM_SHOWWINDOW && !wp && !lp) {
+        // A host can hide a modeless Configure window before ending its own
+        // Preferences session. Never leave it waiting on a hidden HWND.
+        // Ignore owner minimization and the separate viewer-menu popup.
+        auto source=static_cast<HWND>(GetPropW(dialog,settingsOwner));
+        if (source && GetPropW(source,paneSettings)!=dialog)
+            PostMessageW(dialog,finishHiddenConfig,0,0);
+    }
+    if (msg==finishHiddenConfig) {
+        // Defer until ShowWindow returns. A synchronous re-show, or an
+        // owner being minimized, must preserve the in-progress edit.
+        if (GetPropW(dialog,settingsOwner) && !(GetWindowLongPtrW(dialog,GWL_STYLE)&WS_VISIBLE) &&
+            !IsIconic(GetWindow(dialog,GW_OWNER))) DestroyWindow(dialog);
+        return TRUE;
+    }
     if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
         for (int i = 0; i < 4; ++i)
             savePreference(checks[i],IsDlgButtonChecked(dialog,201+i) == BST_CHECKED);
@@ -116,12 +134,19 @@ static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp
     if (msg==WM_NCDESTROY) {
         HWND source=static_cast<HWND>(RemovePropW(dialog,settingsOwner));
         if (source && GetPropW(source,paneSettings)==dialog) RemovePropW(source,paneSettings);
+        // Only the DVP_Configure entry owns an Opus configuration loop.
+        // Signal it after the last window message, never from a viewer popup.
+        if (RemovePropW(dialog,configLoop)) PostQuitMessage(0);
     }
     return FALSE;
 }
 
 static HWND showSettings(HWND parent, HWND pane=nullptr) {
-    SettingsLaunch launch{pane ? pane : parent,GetFocus(),pane,nullptr};
+    // Windows assigns the popup to the top-level owner. A Preferences
+    // page can be replaced while its modeless dialog is still alive.
+    // Keep the viewer menu scoped to the individual pane.
+    HWND owner=parent ? GetAncestor(parent,GA_ROOT) : nullptr;
+    SettingsLaunch launch{pane ? pane : owner,GetFocus(),pane,nullptr};
     if (!launch.source) launch.source=GetDesktopWindow();
     // Search only on explicit Configure. No hooks, subclasses or properties on Opus.
     EnumThreadWindows(GetCurrentThreadId(),[](HWND w,LPARAM param)->BOOL {
@@ -131,11 +156,20 @@ static HWND showSettings(HWND parent, HWND pane=nullptr) {
         return FALSE;
     },reinterpret_cast<LPARAM>(&launch));
     if (launch.existing) {
+        if (owner && IsChild(owner,launch.focus))
+            SetWindowLongPtrW(launch.existing,DWLP_USER,reinterpret_cast<LONG_PTR>(launch.focus));
         if (IsIconic(launch.existing)) ShowWindow(launch.existing,SW_RESTORE);
+        else if (!IsWindowVisible(launch.existing)) ShowWindow(launch.existing,SW_SHOW);
         SetActiveWindow(launch.existing);
         return launch.existing;
     }
-    return CreateDialogParamW(module,MAKEINTRESOURCEW(101),parent,settingsProc,reinterpret_cast<LPARAM>(&launch));
+    HWND dialog=CreateDialogParamW(module,MAKEINTRESOURCEW(101),parent,settingsProc,reinterpret_cast<LPARAM>(&launch));
+    // Arm only after successful creation through the Preferences entry.
+    if (dialog && !pane && !SetPropW(dialog,configLoop,dialog)) {
+        DestroyWindow(dialog);
+        return nullptr;
+    }
+    return dialog;
 }
 enum { StartTimer = 1, RefreshTimer, PlayId = 101, MuteId, SeekId, VolumeId, StatusId, RepeatId, PreviousId, NextId, AutoplayId, StopId, RestartId, SpeedId, FullscreenId, FirstRateId };
 
@@ -288,6 +322,7 @@ struct Pane {
     int ratePercent = 100;
     bool remaining = preference(L"RemainingTime",1,1) != 0;
     bool hoverActive{};
+    POINT lastHover{};
     TOOLINFOW hoverTool{sizeof(TOOLINFOW)};
     wchar_t hoverText[40]{};
     HFONT icons{}, labels{};
@@ -304,7 +339,7 @@ struct Pane {
     std::wstring path;
     bool dragging{}, registered{}, surfaceClick{};
     POINT clickOrigin{};
-    unsigned pointerSeeks{};
+    unsigned pointerSeeks{}, seekPresses{}, volumePresses{}, volumeReleases{};
     bool startPaused{};
     bool stopped{};
     RepeatMode repeat = RepeatOff;
@@ -332,13 +367,15 @@ struct Pane {
             swprintf_s(details,L"VLC %s   |   Seekable %s   |   Speed %ld%%\r\n"
                 L"Duration %ld s   |   Display %ld s   |   VLC clock %ld s\r\n"
                 L"Bar releases %u   |   Seek requests %ld   |   Last target %s\r\n"
+                L"Bar presses %u   |   Volume presses %u   |   Volume releases %u\r\n"
                 L"Frames shown %ld   |   Lost %ld   |   Audio buffers %ld\r\n",
                 vlc,readValue(session->seekable) ? L"yes" : L"no",readValue(session->appliedRate),
                 readValue(session->duration),readValue(session->seconds),readValue(session->rawSeconds),
-                pointerSeeks,readValue(session->seekCount),target,readValue(session->frames),readValue(session->lostFrames),
+                pointerSeeks,readValue(session->seekCount),target,seekPresses,volumePresses,volumeReleases,
+                readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.6 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.7 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -358,6 +395,26 @@ struct Pane {
         case 7: SendMessageW(wnd,WM_COMMAND,RestartId,0); break;
         }
     }
+    bool volumeDragging{};
+    LONG volumeOrigin{};
+    void updateVolume(LONG value,bool commit) {
+        value=std::clamp(value,0L,100L);
+        if (volumeLevel!=value) {
+            volumeLevel=value;
+            // The custom triangle and percentage extend beyond the native
+            // thumb. Queue one full paint, including when the level drops.
+            SendMessageW(volume,TBM_SETPOS,FALSE,value);
+            InvalidateRect(volume,nullptr,FALSE);
+            if (session) setValue(session->volume,value);
+        }
+        if (commit) savePreference(L"Volume",value);
+    }
+    void cancelVolume() {
+        if (!volumeDragging) return;
+        volumeDragging=false;
+        updateVolume(volumeOrigin,false);
+        if (GetCapture()==volume) ReleaseCapture();
+    }
     void wheel(WPARAM wp, LPARAM lp) {
         RECT bounds{};
         POINT point{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
@@ -365,7 +422,7 @@ struct Pane {
         RECT timeline{};
         GetWindowRect(seek,&timeline);
         if ((!PtInRect(&bounds,point) && !PtInRect(&timeline,point)) ||
-            !session || dragging || hostHasMouseCapture()) return;
+            !session || dragging || volumeDragging || hostHasMouseCapture()) return;
         if (readValue(session->state) != Playing && readValue(session->state) != Paused) return;
         wheelRemainder += GET_WHEEL_DELTA_WPARAM(wp);
         const int steps = wheelRemainder / WHEEL_DELTA;
@@ -373,10 +430,7 @@ struct Pane {
         if (!steps) return;
         DWORD action = preference(L"Wheel",1,3);
         if (action == 2) {
-            volumeLevel = std::clamp(volumeLevel + 5 * steps, 0L, 100L);
-            SendMessageW(volume,TBM_SETPOS,TRUE,volumeLevel);
-            setValue(session->volume,volumeLevel);
-            savePreference(L"Volume",volumeLevel);
+            updateVolume(volumeLevel+5*steps,true);
         } else if (action && readValue(session->seekable)) {
             InterlockedExchangeAdd(&session->wheelSeconds, seekStep() * (action == 3 ? -steps : steps));
         }
@@ -421,7 +475,8 @@ struct Pane {
         failure=nullptr;
         hideHover();
         cancelSeek();
-        pointerSeeks = 0;
+        cancelVolume();
+        pointerSeeks = seekPresses = volumePresses = volumeReleases = 0;
         KillTimer(wnd, StartTimer);
         KillTimer(wnd, RefreshTimer);
         KillTimer(wnd, ClickTimer);
@@ -578,28 +633,61 @@ struct Pane {
         setValue(session->wheelSeconds,0);
         setValue(session->seekTo,position);
     }
+    static LRESULT CALLBACK tipProc(HWND w,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR ref) {
+        // The tracked timestamp must never be a mouse target, even if Windows
+        // moves it over the slider at a monitor edge or after a DPI change.
+        auto* p=reinterpret_cast<Pane*>(ref);
+        // These tips contain no links. Stay transparent through the native
+        // fade-out as well, after hoverActive has already been cleared.
+        if (msg==WM_NCHITTEST) return HTTRANSPARENT;
+        if (msg==WM_WINDOWPOSCHANGING && p->hoverActive) {
+            auto* pos=reinterpret_cast<WINDOWPOS*>(lp);
+            if (!(pos->flags&SWP_NOMOVE)) {
+                // The themed height is only reliable once Windows has laid
+                // out the tip. Position it before it is painted.
+                RECT old{};
+                if (pos->flags&SWP_NOSIZE) GetWindowRect(w,&old);
+                int height=(pos->flags&SWP_NOSIZE) ? old.bottom-old.top : pos->cy;
+                int gap=MulDiv(4,GetDpiForWindow(p->seek),96);
+                pos->y=p->lastHover.y-height-gap;
+                MONITORINFO monitor{sizeof(monitor)};
+                if (GetMonitorInfoW(MonitorFromPoint(p->lastHover,MONITOR_DEFAULTTONEAREST),&monitor)
+                    && pos->y<monitor.rcMonitor.top) {
+                    RECT bar{};
+                    GetClientRect(p->seek,&bar);
+                    pos->y=p->lastHover.y+bar.bottom+gap;
+                }
+            }
+        }
+        if (msg==WM_NCDESTROY) RemoveWindowSubclass(w,tipProc,id);
+        return DefSubclassProc(w,msg,wp,lp);
+    }
     void hideHover() {
         if (hoverActive) SendMessageW(tips,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&hoverTool));
         hoverActive = false;
     }
     void hoverAt(POINT point) {
-        if (!session || !IsWindowEnabled(seek) || GetCapture() || readValue(session->duration) <= 0) {
+        if (!tips || !session || !IsWindowEnabled(seek) || GetCapture() || readValue(session->duration) <= 0) {
             hideHover(); return;
         }
         LONG seconds = MulDiv(seekFraction(seek,point.x),readValue(session->duration),1000);
         wchar_t label[40];
         swprintf_s(label,L"%ld:%02ld",seconds/60,seconds%60);
-        if (wcscmp(label,hoverText)) {
+        point.y=0;
+        if (!ClientToScreen(seek,&point)) { hideHover(); return; }
+        const bool changed=wcscmp(label,hoverText)!=0;
+        if (hoverActive && !changed && lastHover.x==point.x && lastHover.y==point.y) return;
+        lastHover=point;
+        if (changed) {
             StringCchCopyW(hoverText,_countof(hoverText),label);
             SendMessageW(tips,TTM_UPDATETIPTEXTW,0,reinterpret_cast<LPARAM>(&hoverTool));
         }
-        ClientToScreen(seek,&point);
-        SendMessageW(tips,TTM_TRACKPOSITION,0,MAKELPARAM(point.x,point.y-28));
+        SendMessageW(tips,TTM_TRACKPOSITION,0,MAKELPARAM(point.x,point.y));
         if (!hoverActive) {
             TRACKMOUSEEVENT leave{sizeof(leave),TME_LEAVE,seek,0};
-            TrackMouseEvent(&leave);
-            SendMessageW(tips,TTM_TRACKACTIVATE,TRUE,reinterpret_cast<LPARAM>(&hoverTool));
+            if (!TrackMouseEvent(&leave)) return;
             hoverActive = true;
+            SendMessageW(tips,TTM_TRACKACTIVATE,TRUE,reinterpret_cast<LPARAM>(&hoverTool));
         }
     }
     void showRate(int value) {
@@ -698,14 +786,55 @@ struct Pane {
                 return 0;
             }
         }
+        if (w==p->seek || w==p->volume) {
+            if (msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK) {
+                if (w==p->seek) ++p->seekPresses;
+                else ++p->volumePresses;
+            } else if (w==p->volume && msg==WM_LBUTTONUP) ++p->volumeReleases;
+            // Accept the activating left click on our controls. Do not take
+            // over an existing file selection drag or a disabled window.
+            if (msg==WM_MOUSEACTIVATE && LOWORD(lp)==HTCLIENT && HIWORD(lp)==WM_LBUTTONDOWN &&
+                IsWindowEnabled(w) && !GetCapture() && !p->hostHasMouseCapture()) return MA_ACTIVATE;
+        }
+        if (w==p->volume && (!p->highContrast || p->volumeDragging)) {
+            // The visible triangle spans the entire client area. Native
+            // trackbar page stepping and thumb insets don't match it.
+            bool down=msg==WM_LBUTTONDOWN || msg==WM_LBUTTONDBLCLK;
+            if (down) {
+                if (!IsWindowEnabled(w) || GetCapture() || p->hostHasMouseCapture()) return 0;
+                SetFocus(w);
+                if (GetCapture()) return 0;
+                SetCapture(w);
+                if (GetCapture()!=w) return 0;
+                p->volumeOrigin=p->volumeLevel;
+                p->volumeDragging=true;
+            }
+            if (msg==WM_CANCELMODE || msg==WM_CAPTURECHANGED || (msg==WM_ENABLE && !wp) ||
+                (msg==WM_SHOWWINDOW && !wp)) p->cancelVolume();
+            if (p->volumeDragging && (down || msg==WM_MOUSEMOVE || msg==WM_LBUTTONUP)) {
+                if (GetCapture()!=w) { p->cancelVolume(); return 0; }
+                RECT r{};
+                GetClientRect(w,&r);
+                if (r.right<2) { p->cancelVolume(); return 0; }
+                const LONG x=std::clamp<LONG>(GET_X_LPARAM(lp),0,r.right-1);
+                const bool up=msg==WM_LBUTTONUP;
+                p->updateVolume(MulDiv(x,100,r.right-1),up);
+                if (up) {
+                    p->volumeDragging=false;
+                    if (GetCapture()==w) ReleaseCapture();
+                }
+                return 0;
+            }
+        }
         if (w == p->seek) {
             if (msg == WM_MOUSEWHEEL) return SendMessageW(GetParent(w),msg,wp,lp);
             // The native thumb keeps the grab offset and can ignore clicks inside
             // its bounds. Use the hover time at the actual release point instead.
             if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
                 p->hideHover();
-                if (!p->session || !IsWindowEnabled(w)) return 0;
+                if (!p->session || !IsWindowEnabled(w) || GetCapture() || p->hostHasMouseCapture()) return 0;
                 SetFocus(w);
+                if (GetCapture()) return 0;
                 SetCapture(w);
                 p->dragging = GetCapture() == w;
                 if (p->dragging) SendMessageW(w,TBM_SETPOS,TRUE,seekFraction(w,GET_X_LPARAM(lp)));
@@ -774,7 +903,7 @@ struct Pane {
         if (!GetMonitorInfoW(MonitorFromWindow(wnd,MONITOR_DEFAULTTONEAREST),&monitor)) return false;
         RECT r = monitor.rcMonitor;
         hideHover();
-        fullscreen = CreateWindowExW(0,fullscreenClass,L"VLC Media Viewer â€“ Fullscreen",WS_POPUP | WS_CLIPCHILDREN,
+        fullscreen = CreateWindowExW(0,fullscreenClass,L"VLC Media Viewer \u2013 Fullscreen",WS_POPUP | WS_CLIPCHILDREN,
             r.left,r.top,r.right-r.left,r.bottom-r.top,GetAncestor(wnd,GA_ROOT),nullptr,module,this);
         if (!fullscreen) return false;
         if (!moveControls(fullscreen)) { leaveFullscreen(false); return false; }
@@ -797,7 +926,7 @@ struct Pane {
         ab = control(L"BUTTON", L"A-B: set start", BS_OWNERDRAW | WS_TABSTOP, SegmentId);
         EnableWindow(ab,FALSE);
         mute = control(L"BUTTON", muted ? L"Unmute" : L"Mute", BS_OWNERDRAW | WS_TABSTOP, MuteId);
-        speed = control(L"BUTTON", L"1Ã—", BS_OWNERDRAW | WS_TABSTOP, SpeedId);
+        speed = control(L"BUTTON", L"1\u00D7", BS_OWNERDRAW | WS_TABSTOP, SpeedId);
         fullButton = control(L"BUTTON", L"Fullscreen", BS_OWNERDRAW | WS_TABSTOP, FullscreenId);
         seek = control(TRACKBAR_CLASSW, L"Seek", TBS_NOTICKS | WS_TABSTOP, SeekId);
         volume = control(TRACKBAR_CLASSW, L"Volume", TBS_NOTICKS | WS_TABSTOP, VolumeId);
@@ -812,6 +941,10 @@ struct Pane {
             tool.uId = reinterpret_cast<UINT_PTR>(button);
             tool.lpszText = LPSTR_TEXTCALLBACKW;
             SendMessageW(tips, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+        }
+        if (tips && !SetWindowSubclass(tips,tipProc,3,reinterpret_cast<DWORD_PTR>(this))) {
+            DestroyWindow(tips);
+            tips=nullptr;
         }
         hoverTool.hwnd = wnd;
         hoverTool.uId = SeekId;
@@ -888,7 +1021,7 @@ struct Pane {
             SetTextColor(dc,disabled ? RGB(123,126,131) : ink);
         }
         SetBkMode(dc,TRANSPARENT);
-        if (item.hwndItem==ab) wcscpy_s(label,markB>=0 ? L"Aâ†”B" : markA>=0 ? L"Aâ€¦" : L"A-B");
+        if (item.hwndItem==ab) wcscpy_s(label,markB>=0 ? L"A\u2194B" : markA>=0 ? L"A\u2026" : L"A-B");
         bool textButton=item.hwndItem==ab || item.hwndItem==speed || (item.hwndItem==play && !wcscmp(label,L"Retry"));
         SelectObject(dc,textButton ? labels : icons);
         if (pressed) OffsetRect(&box,1,1);
@@ -1274,7 +1407,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             GetWindowTextW(reinterpret_cast<HWND>(note->idFrom),p->tipText,_countof(p->tipText));
             HWND tool = reinterpret_cast<HWND>(note->idFrom);
             if (tool == p->speed) StringCchCopyW(p->tipText,_countof(p->tipText),p->ratePercent == 100 ?
-                L"Choose playback speed" : L"Click for 1Ã—; right-click for other speeds");
+                L"Choose playback speed" : L"Click for 1\u00D7; right-click for other speeds");
             if ((tool==p->status || tool==p->endTime) && p->showClock && !p->stopped)
                 StringCchCopyW(p->tipText,_countof(p->tipText),L"Switch right clock between remaining and total time");
             if (tool==p->status && p->retryAvailable)
@@ -1419,10 +1552,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         HWND slider = reinterpret_cast<HWND>(lp);
         LONG pos = static_cast<LONG>(SendMessageW(slider,TBM_GETPOS,0,0));
         if (slider == p->volume) {
-            p->volumeLevel = pos;
-            InvalidateRect(slider,nullptr,FALSE);
-            if (LOWORD(wp) != TB_THUMBTRACK) savePreference(L"Volume",pos);
-            if (p->session) setValue(p->session->volume,pos);
+            if (!p->volumeDragging) p->updateVolume(pos,LOWORD(wp)!=TB_THUMBTRACK);
         } else if (slider == p->seek && p->session) {
             // Keep native keyboard and accessibility notifications. ENDTRACK
             // repeats the previous position, and pointer input is handled above.
@@ -1456,7 +1586,7 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC6 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 7 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;

@@ -1,4 +1,4 @@
-VLC Media Viewer for Directory Opus - Release Candidate 6 (Windows x64)
+VLC Media Viewer for Directory Opus - RC7 development test 7 (Windows x64, public test build for issue #2)
 
 Install Directory Opus 13 x64 and the VLC 3.x x64 desktop player.
 For custom VLC installs on fixed local drives the helper checks the
