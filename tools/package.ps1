@@ -2,7 +2,7 @@
 param([string]$OutputDirectory = "package")
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$base = 'OpusVlcViewer-1.0.0-rc.7-dev.8-win-x64'
+$base = 'OpusVlcViewer-1.0.0-rc.7-dev.9-win-x64'
 $hashes = [ordered]@{}
 $files = [ordered]@{
     'OpusVlcViewer.dll' = 'dist/OpusVlcViewer.dll'
@@ -15,7 +15,7 @@ foreach ($entry in $files.GetEnumerator()) {
     $file = Get-Item -LiteralPath (Join-Path $root $entry.Value)
     $hashes[$entry.Key] = (Get-FileHash -LiteralPath $file.FullName).Hash
     if ($entry.Key -match '^OpusVlc\w+\.(dll|exe)$') {
-        if ($file.VersionInfo.ProductVersion -ne '1.0.0-rc.7-dev.8' -or $file.VersionInfo.OriginalFilename -ne $file.Name) { throw 'Version mismatch' }
+        if ($file.VersionInfo.ProductVersion -ne '1.0.0-rc.7-dev.9' -or $file.VersionInfo.OriginalFilename -ne $file.Name) { throw 'Version mismatch' }
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
         if ([BitConverter]::ToUInt16($bytes,[BitConverter]::ToInt32($bytes,60)+4) -ne 0x8664) { throw 'Expected x64' }
         foreach ($encoding in [Text.Encoding]::ASCII,[Text.Encoding]::Unicode) {

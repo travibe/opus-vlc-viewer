@@ -375,7 +375,7 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.8 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.0-rc.7-dev.9 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -626,9 +626,10 @@ struct Pane {
     }
     void setSeekPosition(LONG position) {
         if (position == SendMessageW(seek,TBM_GETPOS,0,0)) return;
-        // The native trackbar can repaint just the old and new thumb. Our
-        // custom fill changes between them too. Coalesce paints on this bar.
-        SendMessageW(seek,TBM_SETPOS,FALSE,position);
+        // TRUE refreshes the native thumb geometry before custom draw. With
+        // FALSE the thumb can lag one seek behind TBM_GETPOS in Opus. Also
+        // invalidate the full track so the fill between thumb positions repaints.
+        SendMessageW(seek,TBM_SETPOS,TRUE,position);
         InvalidateRect(seek,nullptr,FALSE);
     }
     void cancelSeek() {
@@ -1593,7 +1594,7 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 8 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0 RC7 Dev 9 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;

@@ -810,13 +810,16 @@ def check_seek_paint(path):
     gdi.GetPixel.restype = W.DWORD
     def check():
         root.update()
-        thumb, bounds = W.RECT(), W.RECT()
-        send(bar, 0x419, 0, C.addressof(thumb))
+        bounds = W.RECT()
         assert user.GetClientRect(bar, C.byref(bounds))
-        center = (thumb.left + thumb.right)//2
+        # Use the logical position, independent of any cached native thumb pixels.
+        pos = send(bar, 0x400, 0, 0)
+        center = left + round((right-left)*pos/1000)
         dc = user.GetDC(bar)
         assert dc
         try:
+            knob = gdi.GetPixel(dc, center, bounds.bottom//2)
+            assert knob == 0xf6f3ef, (path.suffix, width, step, center, pos, hex(knob))
             for x in range(8, bounds.right-8, 4):
                 if abs(x-center) <= max(12, bounds.bottom//2):
                     continue
@@ -828,7 +831,7 @@ def check_seek_paint(path):
     for paused in (True, False):
         click(101)
         wait(lambda: s.state == (2 if paused else 1))
-        for width in (680, 220):
+        for width in (680, 266, 220):
             check_toolbar_width(width)
             thumb, channel = W.RECT(), W.RECT()
             send(bar, 0x419, 0, C.addressof(thumb))
@@ -838,7 +841,11 @@ def check_seek_paint(path):
             for step, pct in enumerate((20, 80, 15, 70, 25, 60), 1):
                 pt = (12 << 16) | (left + (right-left)*pct//100)
                 before = s.seekCount
+                # A real click enters the track and can paint before release.
+                send(bar, 0x200, 0, pt)
+                root.update()
                 send(bar, 0x201, 1, pt)
+                check()
                 send(bar, 0x202, 0, pt)
                 check()
                 wait(lambda: s.seekTo == -1 and s.seekCount > before, 2)
