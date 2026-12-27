@@ -9,6 +9,7 @@
 #include <memory>
 #include <map>
 #include <tuple>
+#include <type_traits>
 #include <deque>
 #include <mutex>
 #include <shared_mutex>
@@ -97,6 +98,8 @@ std::mutex recentLock;
 std::deque<Recent> recent;
 
 struct Probe {
+    MediaApi& api;
+    explicit Probe(MediaApi& source) : api(source) {}
     std::unique_ptr<void, decltype(api.destroy)> handle{nullptr, api.destroy};
     std::shared_ptr<Facts> fresh;
     std::shared_ptr<const Facts> facts;
@@ -127,7 +130,7 @@ struct Probe {
                        (stamp.ftLastWriteTime.dwLowDateTime || stamp.ftLastWriteTime.dwHighDateTime);
         } else if (!GetFileSizeEx(raw,&size)) return false;
         if (size.QuadPart <= 0 || cancelled(abort)) return false;
-        if (reusable) {
+        if (headerSize && reusable) {
             std::lock_guard lock(recentLock);
             const auto now = GetTickCount64();
             while (!recent.empty() && now-recent.front().tick > 5000) recent.pop_front();
@@ -147,7 +150,9 @@ struct Probe {
         api.option(h, L"ParseSpeed", ext && !_wcsicmp(ext,L".mp4") ? L"0.1" : L"0.3");
         api.init(h, size.QuadPart, 0);
         std::vector<BYTE> buffer(64 * 1024);
-        for (unsigned i = 0; i < 128; ++i) {
+        // A zero header size is a private startup hint, never a metadata request.
+        const unsigned blocks = headerSize ? 128 : 4;
+        for (unsigned i = 0; i < blocks; ++i) {
             if (cancelled(abort)) return false;
             DWORD n{};
             if (!ReadFile(raw, buffer.data(), static_cast<DWORD>(buffer.size()), &n, nullptr)) return false;
@@ -458,7 +463,7 @@ bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HAND
         lock.lock();
         if (!api.library) return false;
     }
-    Probe probe;
+    Probe probe(api);
     if (!probe.scan(path, abort, header->cbSize)) {
         if (sound || cancelled(abort)) return false;
         return recordedTv(path, *reinterpret_cast<DVPFILEINFOMOVIEW*>(header), abort);
@@ -468,6 +473,31 @@ bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HAND
     if (cancelled(abort)) return false;
     probe.remember(path,header->cbSize);
     return true;
+}
+
+LONG previewHeaderSize(HMODULE module, LPCWSTR path, HANDLE abort) {
+    if (cancelled(abort) || !path || !path[0] || path[1]!=L':' || path[2]!=L'\\') return 0;
+    wchar_t drive[]{path[0],L':',L'\\',0};
+    if (GetDriveTypeW(drive)!=DRIVE_FIXED) return 0;
+    const DWORD attrs=GetFileAttributesW(path);
+    if (cancelled(abort) || attrs==INVALID_FILE_ATTRIBUTES ||
+        (attrs & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+                  FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | FILE_ATTRIBUTE_RECALL_ON_OPEN))) return 0;
+    // Own a separate library reference. Opus can unload the metadata provider
+    // while this request drains, without waiting for disk I/O or a parser lock.
+    MediaApi local;
+    if (!local.load(module)) return 0;
+    std::unique_ptr<std::remove_pointer_t<HMODULE>,decltype(&FreeLibrary)> library(local.library,FreeLibrary);
+    Probe probe(local);
+    if (!probe.scan(path,abort,0) || probe.streams(Video)!=1) return 0;
+    double w=probe.number(Video,L"Width"), h=probe.number(Video,L"Height");
+    const double pixel=probe.decimal(Video,L"PixelAspectRatio");
+    if (pixel>0) w*=pixel;
+    const auto rotation=probe.get(Video,L"Rotation");
+    const auto angle=wcstol(rotation.c_str(),nullptr,10)%180;
+    if (angle==90 || angle==-90) std::swap(w,h);
+    else if (angle) return 0;
+    return w>=1 && h>=1 && w<=32767 && h<=32767 ? MAKELONG(WORD(w+.5),WORD(h+.5)) : 0;
 }
 
 void releaseMetadata() {

@@ -14,6 +14,8 @@
 #include <strsafe.h>
 #include <algorithm>
 #include <new>
+#include <memory>
+#include <atomic>
 #include <vector>
 #include <string>
 #include "viewer plugins.h"
@@ -430,6 +432,71 @@ static long long tickUS(){
     LARGE_INTEGER freq{},now{};QueryPerformanceFrequency(&freq);QueryPerformanceCounter(&now);
     return static_cast<long long>(now.QuadPart*(1e6/freq.QuadPart));
 }
+// QuickShow can show the previous window rectangle before VLC has decoded
+// anything. Race a small local header read against startup, never wait for it.
+static constexpr UINT initialSizeReady=WM_APP+212;
+static volatile LONG headerBusy;
+struct OpeningSize {
+    std::wstring path;
+    HWND host{};
+    ULONGLONG requested=GetTickCount64();
+    std::atomic<HWND> target{};
+    HANDLE cancel=CreateEventW(nullptr,TRUE,FALSE,nullptr);
+    volatile LONG result{};
+    ~OpeningSize(){ if(cancel) CloseHandle(cancel); }
+    static void CALLBACK run(PTP_CALLBACK_INSTANCE instance,void* arg) noexcept {
+        FreeLibraryWhenCallbackReturns(instance,module);
+        std::unique_ptr<std::shared_ptr<OpeningSize>> owner(static_cast<std::shared_ptr<OpeningSize>*>(arg));
+        auto& request=**owner;
+        try {
+            LONG hint=previewHeaderSize(module,request.path.c_str(),request.cancel);
+            if (hint && WaitForSingleObject(request.cancel,0)==WAIT_TIMEOUT) {
+                InterlockedExchange(&request.result,hint);
+                // No pointer crosses the queue. Only the current load can supply a size.
+                if (auto w=request.target.load()) PostMessageW(w,initialSizeReady,0,0);
+            }
+        } catch (...) {} // The regular VLC size notification is still available.
+        InterlockedExchange(&headerBusy,0);
+    }
+    static std::shared_ptr<OpeningSize> start(HWND host,const wchar_t* path) noexcept {
+        if (InterlockedCompareExchange(&headerBusy,1,0)) return {};
+        try {
+            auto request=std::make_shared<OpeningSize>();
+            request->path=path;
+            request->host=host;
+            auto arg=std::make_unique<std::shared_ptr<OpeningSize>>(request);
+            HMODULE pin{};
+            if (request->cancel && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    reinterpret_cast<LPCWSTR>(module),&pin)) {
+                auto raw=arg.release();
+                if (TrySubmitThreadpoolCallback(run,raw,nullptr)) return request;
+                delete raw;
+                FreeLibrary(pin);
+            }
+        } catch (...) {}
+        InterlockedExchange(&headerBusy,0);
+        return {};
+    }
+};
+
+// Opus identifies a file before it creates the child controls. Use that
+// time for the header read. A single slot is enough: a miss falls back to
+// normal loading. Never retain a frame or a pointer to a Pane in the worker.
+static std::shared_ptr<OpeningSize> pendingOpen;
+static bool quickFrame(HWND host) {
+    return host && !GetMenu(host) &&
+           !FindWindowExW(host,nullptr,L"dopus.viewpicshortcut",nullptr) &&
+           !FindWindowExW(host,nullptr,STATUSCLASSNAMEW,nullptr) &&
+           !FindWindowExW(host,nullptr,L"dopus.button.display",nullptr);
+}
+static void prepareOpening(HWND host,const wchar_t* path) {
+    wchar_t name[48]{};
+    if (!host || IsWindowVisible(host) || GetWindowThreadProcessId(host,nullptr)!=GetCurrentThreadId() ||
+        !GetClassNameW(host,name,_countof(name)) || lstrcmpiW(name,L"dopus.viewpicframe") ||
+        !quickFrame(host) || !preference(L"QuickShow",1,1)) return;
+    std::atomic_store(&pendingOpen,OpeningSize::start(host,path));
+}
+
 struct Pane {
     long long stopStart{},jobUs{},waitUs{},surfaceUs{},ackUs{},fallback{};
     ComposedPreview preview;
@@ -522,6 +589,12 @@ struct Pane {
         }
     }
     LONG reportedSize{};
+    bool confirmedSize{};
+    std::shared_ptr<OpeningSize> openingSize;
+    void cancelOpeningSize() {
+        if (openingSize) SetEvent(openingSize->cancel);
+        openingSize.reset();
+    }
     bool standaloneVideo() const {
         return standalone && !path.empty() && mediaKind(path.c_str())==MediaKind::Video;
     }
@@ -530,10 +603,7 @@ struct Pane {
         HWND host=GetAncestor(wnd,GA_ROOT);
         // Opus uses the same frame and SDK flags for both viewers. Its regular
         // viewer creates a shortcut bar and status bar even without a native menu.
-        return host && host==GetParent(wnd) && !GetMenu(host) &&
-               !FindWindowExW(host,nullptr,L"dopus.viewpicshortcut",nullptr) &&
-               !FindWindowExW(host,nullptr,STATUSCLASSNAMEW,nullptr) &&
-               !FindWindowExW(host,nullptr,L"dopus.button.display",nullptr);
+        return host==GetParent(wnd) && quickFrame(host);
     }
     void clearEditor() {
         if (standalone) if (HWND view=GetDlgItem(wnd,panelId)) DestroyWindow(view);
@@ -548,7 +618,8 @@ struct Pane {
     SIZE pictureSize(bool includeControls) const {
         // Opus may ask during LOAD, before the asynchronous player has opened the track.
         // Give it a bounded initial size. Never resize or reposition its window ourselves.
-        SIZE size = reportedSize ? SIZE{LOWORD(reportedSize),HIWORD(reportedSize)} : SIZE{640,360};
+        const LONG sizeNow=reportedSize ? reportedSize : openingSize ? readValue(openingSize->result) : 0;
+        SIZE size = sizeNow ? SIZE{LOWORD(sizeNow),HIWORD(sizeNow)} : SIZE{640,360};
         if (includeControls) {
             const int dpi=GetDpiForWindow(wnd);
             const auto px=[dpi](int n){return MulDiv(n,dpi,96);};
@@ -557,10 +628,14 @@ struct Pane {
         }
         return size;
     }
-    void reportVideoSize() {
-        if (!standalone || fullscreen || !session || reportedSize || !standaloneVideo()) return;
-        const LONG packed=readValue(session->displaySize);
+    void reportVideoSize(bool early=false) {
+        if (!standalone || fullscreen || confirmedSize || !standaloneVideo()) return;
+        const LONG packed=early ? (openingSize ? readValue(openingSize->result) : 0)
+                                : (session ? readValue(session->displaySize) : 0);
         if (!LOWORD(packed) || !HIWORD(packed)) return;
+        confirmedSize=!early;
+        cancelOpeningSize();
+        if (reportedSize==packed) return;
         reportedSize=packed;
         DVPNMSIZECHANGE note{};
         note.hdr={wnd,static_cast<UINT_PTR>(GetDlgCtrlID(wnd)),DVPN_SIZECHANGE};
@@ -636,7 +711,7 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.1 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.2 Dev 2 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -733,6 +808,7 @@ struct Pane {
         openingSince = terminalSince = 0;
     }
     void stop(bool waitForFile = false) {
+        cancelOpeningSize();
         showSegment(false);
         retryAvailable=false;
         failure=nullptr;
@@ -1519,6 +1595,16 @@ struct Pane {
         stop();
         path.swap(next);
         reportedSize=0;
+        confirmedSize=false;
+        if (!lastSelection && standaloneVideo() && quickShowHost() && !IsWindowVisible(GetParent(wnd))) {
+            auto host=GetParent(wnd);
+            auto ready=std::atomic_exchange(&pendingOpen,std::shared_ptr<OpeningSize>{});
+            if (ready && ready->host==host && ready->path==path && GetTickCount64()-ready->requested<500)
+                openingSize=std::move(ready);
+            else
+                openingSize=OpeningSize::start(host,path.c_str());
+            if (openingSize) openingSize->target.store(wnd);
+        }
         retryCpu=false;
         health={}; resume=-1;
         mode=rendererPreference();
@@ -1685,6 +1771,7 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     if (!p) return DefWindowProcW(w,msg,wp,lp);
     switch (msg) {
     case WM_CREATE: return p->init() ? 0 : -1;
+    case initialSizeReady: p->reportVideoSize(true); return 0;
     case DVPLUGINMSG_GETCAPABILITIES:
         // Opus needs this at creation to route keys to modeless viewer popups.
         return Pane::capabilities;
@@ -1799,6 +1886,9 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         }
         p->load(reinterpret_cast<LPCWSTR>(lp));
         p->requestStandaloneKeys();
+        // If identification got there first, notify while the frame is still
+        // hidden. Never wait on I/O or the decoder in the host thread.
+        if (p->openingSize) p->reportVideoSize(true);
         return TRUE;
     case DVPLUGINMSG_GETPICSIZE:
     case DVPLUGINMSG_GETORIGINALPICSIZE:
@@ -1991,19 +2081,21 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoProperties |
                     DVPFIF_CanConfigure | DVPFIF_ProvideFileInfo;
-    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = MAKELONG(0,1);
+    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = MAKELONG(2,2);
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.1 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.2 Dev 2 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;
 }
-EXPORT BOOL DVP_IdentifyFileW(HWND, LPWSTR path, LPVIEWERPLUGINFILEINFOW info, HANDLE abort) {
+EXPORT BOOL DVP_IdentifyFileW(HWND owner, LPWSTR path, LPVIEWERPLUGINFILEINFOW info, HANDLE abort) {
     int type = mediaType(path);
     if (!info || type < 0 || (info->dwFlags & DVPFIF_Thumbnail) ||
         (abort && WaitForSingleObject(abort,0) == WAIT_OBJECT_0)) return FALSE;
+    if (type==DVPMajorType_Movie && !(info->dwFlags & DVPFIF_WantFileInfo))
+        prepareOpening(owner,path);
     info->dwFlags = DVPFIF_CanReturnViewer | DVPFIF_CanReturnFileInfo;
     info->wMajorType = static_cast<WORD>(type);
     return TRUE;
@@ -2034,6 +2126,7 @@ EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD flags) {
                            r->left,r->top,r->right-r->left,r->bottom-r->top,parent,nullptr,module,reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(flags)));
 }
 EXPORT void DVP_Uninit() {
+    std::atomic_store(&pendingOpen,std::shared_ptr<OpeningSize>{});
     releaseMetadata();
     UnregisterClassW(fullscreenClass,module);
     UnregisterClassW(windowClass,module);

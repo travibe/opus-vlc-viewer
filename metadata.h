@@ -5,4 +5,6 @@
 
 bool readMetadata(HMODULE module, LPCWSTR path, LPDVPFILEINFOHEADER header, HANDLE abort);
 void releaseMetadata();
+// Worker only. A best-effort size hint for the first QuickShow window.
+LONG previewHeaderSize(HMODULE module, LPCWSTR path, HANDLE abort);
 

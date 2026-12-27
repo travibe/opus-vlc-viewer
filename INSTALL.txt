@@ -1,4 +1,9 @@
-VLC Media Viewer for Directory Opus - 1.0.1 (Windows x64)
+VLC Media Viewer for Directory Opus - 1.0.2 Dev 2 (Windows x64)
+
+LOCAL TEST BUILD for QuickShow startup. While Opus creates its window, the viewer can
+read up to 256 KiB of local video headers on a background thread for
+an early size hint. VLC confirms or corrects the size during playback.
+The usual VLC sizing applies when the header is unavailable.
 
 Back up your current plugin before upgrading. See installation steps below.
 Thanks to medp7060 for the seek bar proposal and testing, mochomorocho

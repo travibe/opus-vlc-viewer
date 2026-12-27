@@ -6,8 +6,10 @@
 
 static int sizeChanges;
 static SIZE lastSize;
+static double firstSizeAt;
 static LRESULT CALLBACK testHost(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_NOTIFY && lp && reinterpret_cast<NMHDR*>(lp)->code==DVPN_SIZECHANGE) {
+        if (!sizeChanges) firstSizeAt=ms();
         ++sizeChanges;
         lastSize=reinterpret_cast<DVPNMSIZECHANGE*>(lp)->szSize;
         return 0;
@@ -18,7 +20,9 @@ static LRESULT CALLBACK testHost(HWND w,UINT msg,WPARAM wp,LPARAM lp) {
 int wmain(int argc,wchar_t** argv) {
     try {
         const bool burstOnly=argc==6 && !wcscmp(argv[5],L"--burst");
-        require(argc==5 || burstOnly,"usage: standalone.exe viewer.dll red.mp4 blue.mkv 0|2");
+        const bool opening=argc==6 && !wcscmp(argv[5],L"--opening");
+        const bool quick=argc==6 && !wcscmp(argv[5],L"--quickshow");
+        require(argc==5 || burstOnly || opening || quick,"usage: standalone.exe viewer.dll red.mp4 blue.mkv 0|2 [--burst|--opening|--quickshow]");
         const bool gpu = !wcscmp(argv[4],L"2");
         require(gpu || !wcscmp(argv[4],L"0"),"invalid renderer");
         // DWM composition can fail on a private desktop. Use an invisible,
@@ -41,10 +45,113 @@ int wmain(int argc,wchar_t** argv) {
         std::wstring next=fs::absolute(argv[3]).wstring();
         Canvas canvas;
         WNDCLASSW wc{};
-        wc.lpszClassName=L"OpusVlcSizeHost";
+        wc.lpszClassName=quick ? L"dopus.viewpicframe" : L"OpusVlcSizeHost";
         wc.lpfnWndProc=testHost;
         wc.hInstance=GetModuleHandleW(nullptr);
         require(RegisterClassW(&wc)!=0,"size host class");
+        if (quick) {
+            // Reproduce Opus's order: IdentifyFile, CreateViewer, Load, GetImageInfo.
+            // The supplied fixtures must be a 360x640 portrait and a 640x360 landscape.
+            auto identify=reinterpret_cast<PFNDVPIDENTIFYFILEW>(GetProcAddress(lib,"DVP_IdentifyFileW"));
+            require(identify,"identify export");
+            RECT bounds{0,0,1048,648};
+            int early=0;
+            for (int i=0;i<14;++i) {
+                HWND host=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,L"QuickShow",WS_POPUP,
+                    0,0,1048,648,nullptr,nullptr,wc.hInstance,nullptr);
+                require(host,"quick host");
+                auto& file=i%2 ? next : path;
+                VIEWERPLUGINFILEINFOW info{};
+                info.cbSize=sizeof(info);
+                info.dwFlags=i==12 ? DVPFIF_WantFileInfo : DVPFIF_EnableHexIdent;
+                sizeChanges=0;
+                double start=ms();
+                // For the final run deliberately identify the wrong file on the same host.
+                require(identify(host,(i==13 ? path : file).data(),&info,nullptr),"identify");
+                HWND pane=create(host,&bounds,0);
+                require(pane && SendMessageW(pane,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(file.data())),"load");
+                const bool beforeShow=sizeChanges!=0;
+                if (beforeShow && i<12) ++early;
+                require(SendMessageW(pane,DVPLUGINMSG_GETIMAGEINFOW,0,reinterpret_cast<LPARAM>(&info)),"image info");
+                const SIZE expected=i%2 ? SIZE{640,360} : SIZE{360,640};
+                if (beforeShow) require(info.szImageSize.cx==expected.cx && info.szImageSize.cy==expected.cy,"initial size");
+                const double opened=ms()-start;
+                pump(500);
+                require(sizeChanges==1 && lastSize.cx==expected.cx && lastSize.cy>expected.cy,"late or stale resize");
+                printf("run=%d load=%.2f size=%.2f early=%d\n",i,opened,firstSizeAt-start,beforeShow);
+                DestroyWindow(host);
+                job.drained();
+            }
+            // A slow drive can miss the entire budget. Do not set a per-run deadline.
+            printf("Before show: %d/12\n",early);
+            require(early>0,"no early notifications on local test media");
+            done(); FreeLibrary(lib); CoUninitialize();
+            return 0;
+        }
+        if (opening) {
+            puts("run,create_load_ms,first_size_ms,width,height,notifications,release_ms,sharing_retries");
+            RECT bounds{0,0,1048,648};
+            for (int i=0;i<12;++i) {
+                HWND host=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,L"Initial size",WS_POPUP,
+                    0,0,1048,648,nullptr,nullptr,wc.hInstance,nullptr);
+                require(host,"startup host");
+                auto& file=i%2 ? next : path;
+                sizeChanges=0;
+                double start=ms();
+                HWND pane=create(host,&bounds,0);
+                require(pane && SendMessageW(pane,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(file.data())),"load");
+                double returned=ms();
+                while(!sizeChanges && ms()-start<2500) pump(1);
+                require(sizeChanges>0,"no sizing notification");
+                const SIZE first=lastSize;
+                while(ms()-start<550) pump(1);
+                require(sizeChanges==1 && first.cx==lastSize.cx && first.cy==lastSize.cy,"second resize");
+                auto close=ms();
+                DestroyWindow(host);
+                job.drained();
+                HANDLE exclusive=INVALID_HANDLE_VALUE;
+                unsigned retries=0;
+                do {
+                    exclusive=CreateFileW(file.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+                    if (exclusive!=INVALID_HANDLE_VALUE || GetLastError()!=ERROR_SHARING_VIOLATION) break;
+                    ++retries;
+                    pump(1);
+                } while (ms()-close<1500);
+                require(exclusive!=INVALID_HANDLE_VALUE,"exclusive open failed after close");
+                CloseHandle(exclusive);
+                printf("%d,%.2f,%.2f,%ld,%ld,%d,%.2f,%u\n",i,returned-start,firstSizeAt-start,first.cx,first.cy,sizeChanges,ms()-close,retries);
+                fflush(stdout);
+            }
+            // Replace a request before pumping messages. A late header must
+            // never resize the new selection or fire after the pane clears.
+            HWND host=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,L"Cancel startup",WS_POPUP,
+                0,0,1048,648,nullptr,nullptr,wc.hInstance,nullptr);
+            HWND pane=create(host,&bounds,0);
+            require(host && pane,"cancel host");
+            const SIZE expected=lastSize; // Run 11 displayed the second file.
+            sizeChanges=0;
+            auto load=[&](std::wstring& file){
+                require(SendMessageW(pane,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(file.data())),"cancel load");
+            };
+            load(path);
+            load(next);
+            pump(600);
+            require(sizeChanges==1 && lastSize.cx==expected.cx && lastSize.cy==expected.cy,
+                    "stale notification on replacement");
+            SendMessageW(pane,DVPLUGINMSG_CLEAR,0,0);
+            DestroyWindow(pane);
+            pane=create(host,&bounds,0);
+            require(pane,"reopen for cancellation");
+            sizeChanges=0;
+            load(path);
+            SendMessageW(pane,DVPLUGINMSG_CLEAR,0,0);
+            pump(100);
+            require(!sizeChanges,"size notification after clear");
+            DestroyWindow(host);
+            job.drained();
+            done(); FreeLibrary(lib); CoUninitialize();
+            return 0;
+        }
         puts("run,dismiss,create_load_ms,first_frame_ms,controls_ms,switch_call_ms,switch_frame_ms,switch_controls_ms,close_ms,exclusive_ms,helpers");
         for(int i=0;!burstOnly && i<18;++i) {
             const int dismiss=i<10 ? 0 : (i%2 ? 45 : 5);
