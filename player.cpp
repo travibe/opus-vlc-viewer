@@ -127,7 +127,8 @@ struct Vlc {
 
 struct VideoTarget { HWND surface; PreviewFrames* frames; };
 
-static LONG trackDisplayAspect(Vlc& vlc, libvlc_media_t* media, libvlc_media_player_t* player) {
+static LONG trackDisplayAspect(Vlc& vlc, libvlc_media_t* media, libvlc_media_player_t* player,
+                               volatile LONG* displaySize) {
     const int selected=vlc.fn_video_get_track(player);
     libvlc_media_track_t** tracks=nullptr;
     const unsigned count=vlc.fn_media_tracks_get(media,&tracks);
@@ -143,10 +144,13 @@ static LONG trackDisplayAspect(Vlc& vlc, libvlc_media_t* media, libvlc_media_pla
     }
     LONG result=-1;
     if (video && video->i_width && video->i_height) {
-        double ratio=double(video->i_width)/video->i_height;
-        if (video->i_sar_num && video->i_sar_den) ratio *= double(video->i_sar_num)/video->i_sar_den;
+        double width=video->i_width, height=video->i_height;
+        if (video->i_sar_num && video->i_sar_den) width *= double(video->i_sar_num)/video->i_sar_den;
         // VLC rotates callback pictures before delivery; track dimensions are unrotated.
-        if (video->i_orientation >= libvlc_video_orient_left_top) ratio=1.0/ratio;
+        if (video->i_orientation >= libvlc_video_orient_left_top) std::swap(width,height);
+        const double ratio=width/height;
+        if (displaySize && width>=1 && width<=32767 && height>=1 && height<=32767)
+            setValue(*displaySize,MAKELONG(WORD(width+.5),WORD(height+.5)));
         if (ratio >= .000001 && ratio <= 2147.0) result=static_cast<LONG>(ratio*1000000+.5);
     }
     if (tracks) vlc.fn_media_tracks_release(tracks,count);
@@ -391,7 +395,7 @@ static bool needsPath(LPCWSTR file) {
     return keep;
 }
 static void play(HANDLE request,HANDLE released,Vlc& vlc,Session& s,PreviewFrames* frames,bool supportsRepeat,bool supportsRate,bool preferCover,
-                 LPCWSTR file,bool hasNext,bool extended,bool segment=false) {
+                 LPCWSTR file,bool hasNext,bool extended,bool segment,volatile LONG* displaySize) {
     if (extended) {
         for (auto list : {&s.audioTracks,&s.subtitles}) {
             setValue(list->count,0);
@@ -510,7 +514,7 @@ static void play(HANDLE request,HANDLE released,Vlc& vlc,Session& s,PreviewFrame
                 }
                 if (state == libvlc_Playing || state == libvlc_Paused) {
                     if ((frames || extended) && !audio && GetTickCount64() >= nextAspectCheck) {
-                        LONG aspect=trackDisplayAspect(vlc,media,player);
+                        LONG aspect=trackDisplayAspect(vlc,media,player,displaySize);
                         if (extended && aspect>0) setValue(s.displayAspect,aspect);
                         if (frames && readValue(frames->displayAspectMillionths) != aspect) {
                             setValue(frames->displayAspectMillionths,aspect);
@@ -603,15 +607,15 @@ static void play(HANDLE request,HANDLE released,Vlc& vlc,Session& s,PreviewFrame
                         }
                     }
                     const LONG position = length > 0 && shown >= 0
-                        ? static_cast<LONG>(1000.0 * std::min<libvlc_time_t>(shown,length) / length)
+                        ? seekBarPosition(length,shown)
                         : static_cast<LONG>(1000 * vlc.fn_media_player_get_position(player));
                     setValue(s.position,position);
-                    // Acknowledge only the target we handled. A more recent
-                    // click can arrive while set_time is running.
-                    if (requestedSeek >= 0) InterlockedCompareExchange(&s.seekTo,-1,requestedSeek);
                     setValue(s.seconds,static_cast<LONG>(std::max<libvlc_time_t>(shown,0) / 1000));
                     setValue(s.duration,static_cast<LONG>(length / 1000));
                     setValue(s.seekable, vlc.fn_media_player_is_seekable(player));
+                    // Acknowledge only the target we handled. A more recent
+                    // click can arrive while set_time is running.
+                    if (requestedSeek >= 0) InterlockedCompareExchange(&s.seekTo,-1,requestedSeek);
                     updateStats();
                     setValue(s.state, state == libvlc_Paused ? Paused : Playing);
                 }
@@ -633,7 +637,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     int argc{};
     auto args = CommandLineToArgvW(GetCommandLineW(), &argc);
     const bool preferCover = argc == 4 && !wcscmp(args[3],L"cover");
-    const bool segment = (argc==3 || preferCover) && !wcscmp(args[2],L"unified-rc6");
+    const bool sizing = (argc==3 || preferCover) && !wcscmp(args[2],L"standalone-v1");
+    const bool segment = sizing || ((argc==3 || preferCover) && !wcscmp(args[2],L"unified-rc6"));
     const bool extended = segment;
     const bool supportsRate = extended || ((argc == 3 || preferCover) && !wcscmp(args[2],L"rate-v1"));
     HANDLE mapping = (argc == 2 || supportsRate) ? OpenFileMappingW(FILE_MAP_WRITE | FILE_MAP_READ, FALSE, args[1]) : nullptr;
@@ -642,8 +647,8 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     HANDLE released=request?OpenEventW(EVENT_MODIFY_STATE,FALSE,(std::wstring(args[1])+L"-released").c_str()):nullptr;
     LocalFree(args);
     if (!mapping) return 2;
-    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, segment ? sizeof(Session) :
-        extended ? offsetof(Session,abCommand) : supportsRate ? offsetof(Session,vlcVersion) : offsetof(Session,ratePercent)));
+    auto s = static_cast<Session*>(MapViewOfFile(mapping, FILE_MAP_ALL_ACCESS, 0, 0, sizing ? sizeof(Session) :
+        segment ? offsetof(Session,displaySize) : supportsRate ? offsetof(Session,vlcVersion) : offsetof(Session,ratePercent)));
     const bool supportsRepeat = s != nullptr;
     // Opus may keep the previous plugin DLL loaded until its open preview is closed.
     if (!s && !supportsRate) s = static_cast<Session*>(MapViewOfFile(mapping,FILE_MAP_ALL_ACCESS,0,0,offsetof(Session,repeatMode)));
@@ -667,7 +672,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
             setValue(s->seekable,0);
         }
         play(request,released,vlc,*s,frames,supportsRepeat,supportsRate,preferCover && SUCCEEDED(com),entries[i].c_str(),
-             i+1<entries.size(),extended,segment && entries.size()==1);
+             i+1<entries.size(),extended,segment && entries.size()==1,sizing ? &s->displaySize : nullptr);
     }
     if(request)CloseHandle(request);
     if(released)CloseHandle(released);

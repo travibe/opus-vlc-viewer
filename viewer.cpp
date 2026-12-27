@@ -52,6 +52,89 @@ static constexpr wchar_t paneSettings[] = L"OpusVlcViewer.Settings";
 static constexpr wchar_t settingsOwner[] = L"OpusVlcViewer.ConfigOwner";
 struct SettingsLaunch { HWND source, focus, pane, existing; };
 
+// QuickShow dismisses itself on top-level activation changes. Keep the two
+// editors in its child tree and let Opus handle all genuine departures.
+static constexpr int panelId=490;
+static constexpr UINT editorKey=WM_APP+209;
+static HWND panelDialog(HWND pane) {
+    HWND view=GetDlgItem(pane,panelId);
+    return view ? GetWindow(view,GW_CHILD) : nullptr;
+}
+static bool inlineEditor(HWND d) { return (GetWindowLongPtrW(d,GWL_STYLE)&WS_CHILD)!=0; }
+static void closeEditor(HWND dialog) {
+    HWND view=GetParent(dialog), pane=GetParent(view);
+    HWND host=GetAncestor(pane,GA_ROOT);
+    const bool active=GetActiveWindow()==host;
+    DestroyWindow(view);
+    // The frame survives an arrow-key switch. A focused plugin child can
+    // disappear on that switch, leaving the next key without a target.
+    if (active && GetActiveWindow()==host && IsWindowVisible(pane) && IsWindowEnabled(host))
+        SetFocus(host);
+}
+static void positionEditor(HWND view,HWND dialog) {
+    RECT area{},box{};
+    GetWindowRect(view,&area);
+    GetWindowRect(dialog,&box);
+    const int w=area.right-area.left,h=area.bottom-area.top;
+    const int dx=box.right-box.left,dy=box.bottom-box.top;
+    const UINT dpi=GetDpiForWindow(view);
+    const int sw=GetSystemMetricsForDpi(SM_CXVSCROLL,dpi),sh=GetSystemMetricsForDpi(SM_CYHSCROLL,dpi);
+    const bool vert=dy>h || (dx>w && dy>h-sh);
+    const bool horiz=dx>w-(vert?sw:0);
+    auto axis=[&](int bar,int total,int visible) {
+        SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE,0,total-1,UINT(std::max(1,visible))};
+        int pos=SetScrollInfo(view,bar,&info,TRUE);
+        return std::max(0,(visible-total)/2)-pos;
+    };
+    int x=axis(SB_HORZ,dx,w-(vert?sw:0)),y=axis(SB_VERT,dy,h-(horiz?sh:0));
+    SetWindowPos(dialog,HWND_TOP,x,y,0,0,SWP_NOSIZE|SWP_NOACTIVATE);
+}
+static LRESULT CALLBACK editorView(HWND view,UINT msg,WPARAM wp,LPARAM lp,UINT_PTR id,DWORD_PTR) {
+    if (msg==WM_NCDESTROY) RemoveWindowSubclass(view,editorView,id);
+    if (msg>=editorKey && msg<=editorKey+(WM_CHAR-WM_KEYDOWN)) {
+        HWND d=GetWindow(view,GW_CHILD), target=GetFocus();
+        if (!d || !target || (target!=d && !IsChild(d,target))) return 0;
+        if (msg==editorKey && wp==VK_ESCAPE) {
+            const int idTarget=GetDlgCtrlID(target);
+            if (idTarget>=211 && idTarget<=216 && SendMessageW(target,CB_GETDROPPEDSTATE,0,0))
+                SendMessageW(target,CB_SHOWDROPDOWN,FALSE,0);
+            else SendMessageW(d,WM_COMMAND,IDCANCEL,0);
+            return 0;
+        }
+        // TranslateMessage posts text separately. Let the focused control
+        // receive those characters before the host can take them as shortcuts.
+        if (msg==editorKey+(WM_CHAR-WM_KEYDOWN))
+            return SendMessageW(target,WM_CHAR,wp,lp);
+        MSG key{target,WM_KEYDOWN+(msg-editorKey),wp,lp};
+        if (!IsDialogMessageW(d,&key)) {
+            TranslateMessage(&key);
+            DispatchMessageW(&key);
+        }
+        return 0;
+    }
+    if (msg==WM_VSCROLL || msg==WM_HSCROLL || msg==WM_MOUSEWHEEL) {
+        int bar=msg==WM_HSCROLL ? SB_HORZ : SB_VERT;
+        SCROLLINFO info{sizeof(info),SIF_ALL};
+        GetScrollInfo(view,bar,&info);
+        int line=MulDiv(24,GetDpiForWindow(view),96);
+        if (msg==WM_MOUSEWHEEL) info.nPos-=MulDiv(GET_WHEEL_DELTA_WPARAM(wp),line*3,WHEEL_DELTA);
+        else switch (LOWORD(wp)) {
+            case SB_LINEUP: info.nPos-=line; break;
+            case SB_LINEDOWN: info.nPos+=line; break;
+            case SB_PAGEUP: info.nPos-=int(info.nPage); break;
+            case SB_PAGEDOWN: info.nPos+=int(info.nPage); break;
+            case SB_THUMBPOSITION: case SB_THUMBTRACK: info.nPos=info.nTrackPos; break;
+            default: return 0;
+        }
+        info.fMask=SIF_POS;
+        SetScrollInfo(view,bar,&info,TRUE);
+        if (HWND d=GetWindow(view,GW_CHILD)) positionEditor(view,d);
+        return 0;
+    }
+    return DefSubclassProc(view,msg,wp,lp);
+}
+static bool showEditor(HWND pane,LPCWSTR report=nullptr);
+
 static BOOL routeSettings(HWND dialog, MSG* msg) {
     // Opus also passes messages for Preferences and other windows.
     return dialog && msg && msg->message>=WM_KEYFIRST && msg->message<=WM_KEYLAST &&
@@ -60,7 +143,7 @@ static BOOL routeSettings(HWND dialog, MSG* msg) {
         IsDialogMessageW(dialog,msg);
 }
 static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp) {
-    static const wchar_t* checks[] = {L"Autoplay", L"AutoMute", L"CoverArt", L"DisplayAspect"};
+    static const wchar_t* checks[] = {L"Autoplay", L"AutoMute", L"CoverArt", L"DisplayAspect", L"QuickShow"};
     static const wchar_t* names[] = {L"Click", L"DoubleClick", L"MiddleClick", L"Wheel", L"SeekStep", L"Renderer"};
     static const DWORD defaults[] = {1, 0, 3, 1, 2, Standard};
     if (msg == WM_INITDIALOG) {
@@ -71,8 +154,8 @@ static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp
             DestroyWindow(dialog);
             return FALSE;
         }
-        for (int i = 0; i < 4; ++i)
-            CheckDlgButton(dialog,201+i,preference(checks[i],i == 0,1) ? BST_CHECKED : BST_UNCHECKED);
+        for (int i = 0; i < int(std::size(checks)); ++i)
+            CheckDlgButton(dialog,201+i,preference(checks[i],i == 0 || i == 4,1) ? BST_CHECKED : BST_UNCHECKED);
         for (int i = 0; i < 6; ++i) {
             HWND combo = GetDlgItem(dialog,211+i);
             auto add = [combo](LPCWSTR name) {
@@ -109,7 +192,7 @@ static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp
         return TRUE;
     }
     if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
-        for (int i = 0; i < 4; ++i)
+        for (int i = 0; i < int(std::size(checks)); ++i)
             savePreference(checks[i],IsDlgButtonChecked(dialog,201+i) == BST_CHECKED);
         const Renderer previous=rendererPreference();
         for (int i = 0; i < 6; ++i) {
@@ -121,6 +204,7 @@ static INT_PTR CALLBACK settingsProc(HWND dialog, UINT msg, WPARAM wp, LPARAM lp
             PostMessageW(source,rendererChanged,0,0);
     }
     if (msg == WM_CLOSE || (msg == WM_COMMAND && (LOWORD(wp)==IDOK || LOWORD(wp)==IDCANCEL))) {
+        if (inlineEditor(dialog)) { closeEditor(dialog); return TRUE; }
         HWND owner=GetWindow(dialog,GW_OWNER);
         HWND focus=reinterpret_cast<HWND>(GetWindowLongPtrW(dialog,DWLP_USER));
         bool active=GetActiveWindow()==dialog;
@@ -184,22 +268,42 @@ static void caption(HWND w, const wchar_t* text) {
     if (wcscmp(old, text)) { SetWindowTextW(w, text); InvalidateRect(w,nullptr,FALSE); }
 }
 
-static LONG seekFraction(HWND bar,LONG x) {
-    RECT thumb{}, channel{};
-    SendMessageW(bar,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));
-    SendMessageW(bar,TBM_GETCHANNELRECT,0,reinterpret_cast<LPARAM>(&channel));
-    const LONG width = thumb.right-thumb.left;
-    const LONG left = channel.left+width/2, right = channel.right-(width+1)/2;
-    return right > left ? MulDiv(std::clamp(x,left,right)-left,1000,right-left) : 0;
-}
-
 enum { DiagnosticsId=170, StepId, SettingsId, EndTimeId, SegmentId, GpuId, AudioId=200, SubtitleId=AudioId+TrackLimit };
 
+static void reportPrompt(HWND dlg,int action) {
+    const bool save=action==303;
+    SetWindowLongPtrW(dlg,DWLP_USER,action);
+    for (int id : {302,303,304,305,310,IDCANCEL}) ShowWindow(GetDlgItem(dlg,id),action ? SW_HIDE : SW_SHOWNA);
+    for (int id : {306,308,309}) ShowWindow(GetDlgItem(dlg,id),action ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(GetDlgItem(dlg,307),save ? SW_SHOWNA : SW_HIDE);
+    SendDlgItemMessageW(dlg,301,EM_SETREADONLY,action!=0,0);
+    SetDlgItemTextW(dlg,306,save ?
+        L"Enter a full local path for a new .txt file. Existing files are kept. The saved report can persist." :
+        L"Open github.com/travibe/opus-vlc-viewer/issues/new? No text is sent. Posted issues are public and linked to your account. Leaving QuickShow can discard this draft.");
+    SetDlgItemTextW(dlg,308,save ? L"Save new file" : L"Open browser");
+    SetFocus(GetDlgItem(dlg,!action ? 301 : save ? 307 : 309));
+}
+static void saveReport(HWND dlg,LPCWSTR name) {
+    wchar_t text[report_text::limit+1];
+    int n=GetDlgItemTextW(dlg,301,text,_countof(text));
+    SetDlgItemTextW(dlg,305,report_text::saveNew(name,text,n) ?
+        L"Saved as UTF-8 text. Discard leaves your saved file in place." :
+        L"Save failed. Choose a new .txt name in a writable folder. Existing files are kept.");
+}
+static void openIssue(HWND dlg) {
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(dlg,L"open",L"https://github.com/travibe/opus-vlc-viewer/issues/new",
+            nullptr,nullptr,SW_SHOWNORMAL))<=32 && IsWindow(dlg))
+        SetDlgItemTextW(dlg,305,L"Browser unavailable. You can copy or save your report instead.");
+}
 static INT_PTR CALLBACK reportProc(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
     if (msg==WM_INITDIALOG) {
         SendDlgItemMessageW(dlg,301,EM_SETLIMITTEXT,report_text::limit,0);
         SetDlgItemTextW(dlg,301,reinterpret_cast<LPCWSTR>(lp));
         SendDlgItemMessageW(dlg,301,EM_SETSEL,0,0);
+        if (inlineEditor(dlg)) {
+            SendDlgItemMessageW(dlg,307,EM_SETLIMITTEXT,MAX_PATH-1,0);
+            return FALSE;
+        }
         SetFocus(GetDlgItem(dlg,301));
         return FALSE;
     }
@@ -217,6 +321,28 @@ static INT_PTR CALLBACK reportProc(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
         SetDlgItemTextW(dlg,305,L"Check the clipboard before pasting. Clipboard history or sync may retain copies.");
         return TRUE;
     }
+    if (msg==WM_COMMAND && inlineEditor(dlg)) {
+        const int action=int(GetWindowLongPtrW(dlg,DWLP_USER)), id=LOWORD(wp);
+        if (id==303 || id==304) { reportPrompt(dlg,id); return TRUE; }
+        if (action && (id==309 || id==IDCANCEL || id==IDOK)) { reportPrompt(dlg,0); return TRUE; }
+        if (action && id==308 && HIWORD(wp)==BN_CLICKED) {
+            if (action==303) {
+                wchar_t name[MAX_PATH]{};
+                int n=GetDlgItemTextW(dlg,307,name,MAX_PATH);
+                if (n<8 || !iswalpha(name[0]) || name[1]!=L':' || name[2]!=L'\\' ||
+                    _wcsicmp(name+n-4,L".txt") || PathGetDriveNumberW(name)<0) {
+                    SetDlgItemTextW(dlg,306,L"Enter a full drive path ending in .txt, such as C:\\Reports\\viewer.txt.");
+                    return TRUE;
+                }
+                reportPrompt(dlg,0);
+                saveReport(dlg,name);
+            } else if (action==304) {
+                reportPrompt(dlg,0);
+                openIssue(dlg);
+            }
+            return TRUE;
+        }
+    }
     if (msg==WM_COMMAND && LOWORD(wp)==303) {
         wchar_t name[MAX_PATH]=L"VLC-viewer-report.txt";
         OPENFILENAMEW ofn{};
@@ -228,30 +354,43 @@ static INT_PTR CALLBACK reportProc(HWND dlg,UINT msg,WPARAM wp,LPARAM lp) {
         ofn.lpstrDefExt=L"txt";
         ofn.lpstrTitle=L"Save a new report file";
         ofn.Flags=OFN_EXPLORER|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT|OFN_NOTESTFILECREATE;
-        if (GetSaveFileNameW(&ofn)) {
-            wchar_t text[report_text::limit+1];
-            int n=GetDlgItemTextW(dlg,301,text,_countof(text));
-            SetDlgItemTextW(dlg,305,report_text::saveNew(name,text,n) ?
-                L"Saved as UTF-8 text. Discard leaves your saved file in place." :
-                L"Save failed. Choose a new .txt name in a writable folder. Existing files are kept.");
-        } else if (CommDlgExtendedError()) SetDlgItemTextW(dlg,305,L"Could not open Save. You can still copy the report.");
+        if (GetSaveFileNameW(&ofn)) saveReport(dlg,name);
+        else if (CommDlgExtendedError()) SetDlgItemTextW(dlg,305,L"Could not open Save. You can still copy the report.");
         return TRUE;
     }
     if (msg==WM_COMMAND && LOWORD(wp)==304) {
         // Only open a fixed URL. Never put user text or session data in a link.
         if (MessageBoxW(dlg,L"Open github.com/travibe/opus-vlc-viewer/issues/new in your browser?\n\n"
             L"GitHub will receive a page visit. No report text will be sent. Paste only the details you want to make public. "
-            L"Posted issues are public and linked to your account.",L"Open a public GitHub issue?",MB_YESNO|MB_DEFBUTTON2|MB_ICONINFORMATION)==IDYES &&
-            reinterpret_cast<INT_PTR>(ShellExecuteW(dlg,L"open",L"https://github.com/travibe/opus-vlc-viewer/issues/new",
-                nullptr,nullptr,SW_SHOWNORMAL))<=32)
-            SetDlgItemTextW(dlg,305,L"Browser unavailable. You can copy or save your report instead.");
+            L"Posted issues are public and linked to your account.",L"Open a public GitHub issue?",MB_YESNO|MB_DEFBUTTON2|MB_ICONINFORMATION)==IDYES)
+            openIssue(dlg);
         return TRUE;
     }
     if (msg==WM_CLOSE || (msg==WM_COMMAND && (LOWORD(wp)==IDOK || LOWORD(wp)==IDCANCEL))) {
-        EndDialog(dlg,0);
+        if (inlineEditor(dlg)) closeEditor(dlg);
+        else EndDialog(dlg,0);
         return TRUE;
     }
     return FALSE;
+}
+
+static bool showEditor(HWND pane,LPCWSTR report) {
+    if (panelDialog(pane)) return true;
+    RECT rc{};
+    GetClientRect(pane,&rc);
+    HWND view=CreateWindowExW(0,L"STATIC",nullptr,WS_CHILD|WS_CLIPCHILDREN|WS_CLIPSIBLINGS|SS_NOTIFY,
+        0,0,rc.right,rc.bottom,pane,reinterpret_cast<HMENU>(INT_PTR(panelId)),module,nullptr);
+    if (!view) return false;
+    if (!SetWindowSubclass(view,editorView,1,0)) { DestroyWindow(view); return false; }
+    SettingsLaunch launch{pane,GetFocus(),pane,nullptr};
+    HWND d=CreateDialogParamW(module,MAKEINTRESOURCEW(report?104:103),view,report ? reportProc : settingsProc,
+        report ? reinterpret_cast<LPARAM>(report) : reinterpret_cast<LPARAM>(&launch));
+    if (!d || !IsWindow(d)) { DestroyWindow(view); return false; }
+    positionEditor(view,d);
+    ShowWindow(d,SW_SHOWNA);
+    SetWindowPos(view,HWND_TOP,0,0,0,0,SWP_NOSIZE|SWP_NOMOVE|SWP_NOACTIVATE|SWP_SHOWWINDOW);
+    SetFocus(GetDlgItem(d,report?301:201));
+    return true;
 }
 
 static void hostVersion(wchar_t (&out)[64]) {
@@ -329,6 +468,127 @@ struct Pane {
     HFONT icons{}, labels{};
     UINT toolbarDpi{};
     bool highContrast{};
+    bool standalone{}, keysRequested{};
+    inline static thread_local HHOOK messageFilter{};
+    inline static thread_local Pane* activeViews{};
+    Pane* nextView{};
+    bool listening{};
+    static bool playbackKey(WPARAM key) { return key=='M' || key=='E' || key=='F'; }
+    static bool modified() {
+        return ((GetKeyState(VK_CONTROL)|GetKeyState(VK_MENU)|GetKeyState(VK_SHIFT)|
+                 GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN)) & 0x8000)!=0;
+    }
+    // QuickShow consumes keys before dispatch. Give an open editor its own
+    // input first. Never register global hotkeys or retain input.
+    static LRESULT CALLBACK translatePlayback(int code,WPARAM removed,LPARAM data) {
+        if (code==HC_ACTION && removed==PM_REMOVE && data) {
+            auto& m=*reinterpret_cast<MSG*>(data);
+            if (m.message>=WM_KEYDOWN && m.message<=WM_CHAR && m.hwnd && m.hwnd==GetFocus()) {
+                for (auto p=activeViews;p;p=p->nextView) {
+                    const HWND host=GetAncestor(p->wnd,GA_ROOT);
+                    if (host!=GetActiveWindow() || p->path.empty() || !IsWindowVisible(p->wnd) ||
+                        !IsWindowEnabled(p->wnd) || !IsWindowEnabled(host) ||
+                        (m.hwnd!=host && m.hwnd!=p->wnd && !IsChild(p->wnd,m.hwnd))) continue;
+                    if (HWND d=panelDialog(p->wnd)) {
+                        if (m.hwnd==d || IsChild(d,m.hwnd)) {
+                            m.hwnd=GetParent(d);
+                            m.message=editorKey+(m.message-WM_KEYDOWN);
+                        }
+                        break;
+                    }
+                    if (m.message!=WM_KEYDOWN || !playbackKey(m.wParam) || modified()) break;
+                    // Dispatch normally, outside this callback. No nested viewer or dialog loop.
+                    const UINT command=m.wParam=='M' ? MuteId : m.wParam=='E' ? StepId : FullscreenId;
+                    m.hwnd=p->wnd;
+                    m.message=(m.lParam & (1LL<<30)) ? WM_NULL : WM_COMMAND;
+                    m.wParam=command;
+                    m.lParam=0;
+                    break;
+                }
+            }
+        }
+        return CallNextHookEx(nullptr,code,removed,data);
+    }
+    void detachKeys() {
+        if (!listening) return;
+        auto link=&activeViews;
+        while (*link && *link!=this) link=&(*link)->nextView;
+        if (*link) *link=nextView;
+        nextView=nullptr;
+        listening=false;
+        if (!activeViews && messageFilter) {
+            UnhookWindowsHookEx(messageFilter);
+            messageFilter=nullptr;
+        }
+    }
+    LONG reportedSize{};
+    bool standaloneVideo() const {
+        return standalone && !path.empty() && mediaKind(path.c_str())==MediaKind::Video;
+    }
+    bool quickShowHost() const {
+        if (!standalone || fullscreen) return false;
+        HWND host=GetAncestor(wnd,GA_ROOT);
+        // Opus uses the same frame and SDK flags for both viewers. Its regular
+        // viewer creates a shortcut bar and status bar even without a native menu.
+        return host && host==GetParent(wnd) && !GetMenu(host) &&
+               !FindWindowExW(host,nullptr,L"dopus.viewpicshortcut",nullptr) &&
+               !FindWindowExW(host,nullptr,STATUSCLASSNAMEW,nullptr) &&
+               !FindWindowExW(host,nullptr,L"dopus.button.display",nullptr);
+    }
+    void clearEditor() {
+        if (standalone) if (HWND view=GetDlgItem(wnd,panelId)) DestroyWindow(view);
+    }
+    HWND expandableHost() const {
+        if (!standalone) return nullptr;
+        HWND host=GetAncestor(wnd,GA_ROOT);
+        if (!host || host!=GetParent(wnd) || GetMenu(host) ||
+            !(GetWindowLongPtrW(host,GWL_STYLE)&WS_MAXIMIZEBOX)) return nullptr;
+        return host;
+    }
+    SIZE pictureSize(bool includeControls) const {
+        // Opus may ask during LOAD, before the asynchronous player has opened the track.
+        // Give it a bounded initial size. Never resize or reposition its window ourselves.
+        SIZE size = reportedSize ? SIZE{LOWORD(reportedSize),HIWORD(reportedSize)} : SIZE{640,360};
+        if (includeControls) {
+            const int dpi=GetDpiForWindow(wnd);
+            const auto px=[dpi](int n){return MulDiv(n,dpi,96);};
+            const int rows=size.cx-2*std::min<LONG>(size.cx/16,px(5))<px(320) ? 2 : 1;
+            size.cy+=px(23)+rows*px(34)+px(5);
+        }
+        return size;
+    }
+    void reportVideoSize() {
+        if (!standalone || fullscreen || !session || reportedSize || !standaloneVideo()) return;
+        const LONG packed=readValue(session->displaySize);
+        if (!LOWORD(packed) || !HIWORD(packed)) return;
+        reportedSize=packed;
+        DVPNMSIZECHANGE note{};
+        note.hdr={wnd,static_cast<UINT_PTR>(GetDlgCtrlID(wnd)),DVPN_SIZECHANGE};
+        note.szSize=pictureSize(true);
+        SendMessageW(GetParent(wnd),WM_NOTIFY,note.hdr.idFrom,reinterpret_cast<LPARAM>(&note));
+    }
+    ULONGLONG lastSelection{};
+    static constexpr DWORD capabilities = VPCAPABILITY_WANTMOUSEWHEEL | VPCAPABILITY_HASACCELERATORS |
+        static_cast<DWORD>(VPCAPABILITY_FULLSCREENPREVIEW) | VPCAPABILITY_HASDIALOGS;
+    void requestStandaloneKeys() {
+        if (!standalone) return;
+        if (!listening && GetWindowThreadProcessId(wnd,nullptr)==GetCurrentThreadId()) {
+            if (!messageFilter)
+                messageFilter=SetWindowsHookExW(WH_GETMESSAGE,translatePlayback,nullptr,GetCurrentThreadId());
+            if (messageFilter) {
+                nextView=activeViews;
+                activeViews=this;
+                listening=true;
+            }
+        }
+        if (keysRequested) return;
+        keysRequested = true;
+        DVPNMCAPABILITIES2 note{};
+        note.hdr = {wnd,static_cast<UINT_PTR>(GetDlgCtrlID(wnd)),DVPN_CAPABILITIES2};
+        note.dwCapabilities = capabilities;
+        note.dwCapabilities2 = VPCAPABILITY2_WANTKEYS;
+        SendMessageW(GetParent(wnd),WM_NOTIFY,note.hdr.idFrom,reinterpret_cast<LPARAM>(&note));
+    }
     bool showClock{};
     wchar_t tipText[64]{};
     ~Pane() { if (icons) DeleteObject(icons); if (labels) DeleteObject(labels); }
@@ -376,11 +636,13 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.0 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.1 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
-        DialogBoxParamW(module,MAKEINTRESOURCEW(102),fullscreen ? fullscreen : wnd,reportProc,reinterpret_cast<LPARAM>(result));
+        if (quickShowHost()) {
+            if (!showEditor(wnd,result)) MessageBeep(MB_ICONERROR);
+        } else DialogBoxParamW(module,MAKEINTRESOURCEW(102),fullscreen ? fullscreen : wnd,reportProc,reinterpret_cast<LPARAM>(result));
     }
     void mouseAction(DWORD action) {
         if (!session) return;
@@ -474,7 +736,6 @@ struct Pane {
         showSegment(false);
         retryAvailable=false;
         failure=nullptr;
-        hideHover();
         cancelSeek();
         cancelVolume();
         pointerSeeks = seekPresses = volumePresses = volumeReleases = 0;
@@ -490,7 +751,6 @@ struct Pane {
         if (pictureMapping) { CloseHandle(pictureMapping); pictureMapping = nullptr; }
         if (surface) InvalidateRect(surface,nullptr,TRUE);
         if (registered) registerLock(L"");
-        dragging = false;
         surfaceClick = false;
         wheelRemainder = 0;
     }
@@ -541,7 +801,8 @@ struct Pane {
         std::wstring exe(self, len);
         exe.resize(exe.find_last_of(L'\\') + 1);
         exe += L"OpusVlcPlayer.exe";
-        std::wstring cmd = L"\"" + exe + L"\" \"" + name + L"\" unified-rc6";
+        std::wstring cmd = L"\"" + exe + L"\" \"" + name +
+            (standaloneVideo() ? L"\" standalone-v1" : L"\" unified-rc6");
         if (preference(L"CoverArt",0,1) && mediaKind(path.c_str()) == MediaKind::Audio) cmd += L" cover";
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE,
@@ -554,7 +815,7 @@ struct Pane {
         return ok && SetTimer(wnd, RefreshTimer, 125, nullptr);
     }
     HWND control(const wchar_t* type, const wchar_t* label, DWORD style, int id) {
-        HWND c = CreateWindowExW(0, type, label, WS_CHILD | WS_VISIBLE | style, 0,0,1,1,wnd,
+        HWND c = CreateWindowExW(0, type, label, WS_CHILD | WS_VISIBLE | (standalone ? WS_CLIPSIBLINGS : 0) | style, 0,0,1,1,wnd,
                                  reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), module, nullptr);
         SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
         return c;
@@ -633,9 +894,39 @@ struct Pane {
         SendMessageW(seek,TBM_SETPOS,TRUE,position);
         InvalidateRect(seek,nullptr,FALSE);
     }
-    void cancelSeek() {
+    LONG seekFraction(LONG x) const {
+        LONG left, right;
+        if (highContrast) {
+            // Windows draws the native thumb in high contrast.
+            RECT thumb{}, channel{};
+            SendMessageW(seek,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));
+            SendMessageW(seek,TBM_GETCHANNELRECT,0,reinterpret_cast<LPARAM>(&channel));
+            const LONG width = thumb.right-thumb.left;
+            left = channel.left+width/2;
+            right = channel.right-(width+1)/2;
+        } else {
+            RECT rect{};
+            GetClientRect(seek,&rect);
+            left = transport::seekRadius(rect.right,toolbarDpi);
+            right = rect.right-left;
+        }
+        return right > left ? MulDiv(std::clamp(x,left,right)-left,1000,right-left) : 0;
+    }
+    void endSeekDrag() {
+        // ReleaseCapture synchronously sends WM_CAPTURECHANGED. Mark the drag
+        // finished first so a committed seek is never mistaken for a cancellation.
         dragging = false;
         if (seek && GetCapture() == seek) ReleaseCapture();
+    }
+    void cancelSeek() {
+        hideHover();
+        if (!dragging) return;
+        endSeekDrag();
+        if (session) {
+            // A preceding click may still be waiting for the helper's next poll.
+            const LONG pending = readValue(session->seekTo);
+            setSeekPosition(pending >= 0 ? pending : readValue(session->position));
+        }
     }
     void queueSeek(LONG position) {
         resume=-1;
@@ -675,17 +966,24 @@ struct Pane {
         if (hoverActive) SendMessageW(tips,TTM_TRACKACTIVATE,FALSE,reinterpret_cast<LPARAM>(&hoverTool));
         hoverActive = false;
     }
-    void hoverAt(POINT point) {
-        if (!tips || !session || !IsWindowEnabled(seek) || GetCapture()) {
+    void hoverAt(POINT point, LONG position) {
+        const HWND capture = GetCapture();
+        if (!tips || !session || !IsWindowEnabled(seek) || (capture && !(dragging && capture == seek))) {
             hideHover(); return;
         }
         // The loop controls already receive VLC's unrounded duration in ms.
         std::int64_t length = readValue(session->abLength);
         if (length <= 0) length = 1000LL * readValue(session->duration);
         if (length <= 0) { hideHover(); return; }
-        const LONG seconds = LONG(seekTargetMs(length, seekFraction(seek,point.x)) / 1000);
+        const LONG seconds = LONG(seekTargetMs(length, position) / 1000);
         wchar_t label[40];
-        swprintf_s(label,L"%ld:%02ld",seconds/60,seconds%60);
+        if (seconds >= 3600) swprintf_s(label,L"%ld:%02ld:%02ld",seconds/3600,seconds/60%60,seconds%60);
+        else swprintf_s(label,L"%ld:%02ld",seconds/60,seconds%60);
+        if (dragging) {
+            RECT client{};
+            GetClientRect(seek,&client);
+            point.x = std::clamp<LONG>(point.x,0,std::max<LONG>(0,client.right-1));
+        }
         point.y=0;
         if (!ClientToScreen(seek,&point)) { hideHover(); return; }
         const bool changed=wcscmp(label,hoverText)!=0;
@@ -724,11 +1022,23 @@ struct Pane {
         DestroyMenu(menu);
         if (choice) SendMessageW(wnd,WM_COMMAND,choice,0);
     }
-    bool shortcut(UINT msg,WPARAM key,LPARAM flags) {
+    bool shortcut(UINT msg,WPARAM key,LPARAM flags,HWND forwardedTo=nullptr) {
         if (msg != WM_KEYDOWN && msg != WM_KEYUP) return false;
+        if (standalone && panelDialog(wnd)) return false;
         HWND focus = GetFocus();
-        if (!focus || (focus != wnd && !IsChild(wnd,focus) &&
-            (!fullscreen || (focus != fullscreen && !IsChild(fullscreen,focus))))) return false;
+        if (!focus) return false;
+        if (dragging && focus == seek && key == VK_ESCAPE && msg == WM_KEYDOWN) {
+            cancelSeek();
+            return true;
+        }
+        if (focus != wnd && !IsChild(wnd,focus) &&
+            (!fullscreen || (focus != fullscreen && !IsChild(fullscreen,focus)))) {
+            // QuickShow can keep focus on its host. Accept only explicitly forwarded
+            // playback keys there. Space, Escape and navigation belong to Opus.
+            if (!standalone || fullscreen || path.empty() || forwardedTo != focus ||
+                (focus != GetParent(wnd) && focus != GetAncestor(wnd,GA_ROOT)) ||
+                !playbackKey(key)) return false;
+        }
         // Keep menu keys scoped to the focused viewer. No hooks on the Lister.
         if (key==VK_APPS || (key==VK_F10 && (GetKeyState(VK_SHIFT)&0x8000))) {
             HWND target=(focus==repeatButton || focus==speed || focus==play) ? focus : surface;
@@ -736,7 +1046,7 @@ struct Pane {
                 PostMessageW(wnd,WM_CONTEXTMENU,reinterpret_cast<WPARAM>(target),-1);
             return true;
         }
-        if ((GetKeyState(VK_CONTROL)|GetKeyState(VK_MENU)|GetKeyState(VK_SHIFT)|GetKeyState(VK_LWIN)|GetKeyState(VK_RWIN)) & 0x8000) return false;
+        if (modified()) return false;
         int action;
         switch (key) {
         case VK_SPACE:
@@ -841,35 +1151,55 @@ struct Pane {
         }
         if (w == p->seek) {
             if (msg == WM_MOUSEWHEEL) return SendMessageW(GetParent(w),msg,wp,lp);
-            // The native thumb keeps the grab offset and can ignore clicks inside
-            // its bounds. Use the hover time at the actual release point instead.
-            if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
-                p->hideHover();
+            // The pointer owns the preview until a valid release. One gesture
+            // requests at most one decode, regardless of how many moves arrive.
+            const bool down = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK;
+            if (down) {
                 if (!p->session || !IsWindowEnabled(w) || GetCapture() || p->hostHasMouseCapture()) return 0;
                 SetFocus(w);
                 if (GetCapture()) return 0;
                 SetCapture(w);
-                p->dragging = GetCapture() == w;
-                if (p->dragging) p->setSeekPosition(seekFraction(w,GET_X_LPARAM(lp)));
-                return 0;
+                if (GetCapture() != w) return 0;
+                p->dragging = true;
             }
-            if (msg == WM_CAPTURECHANGED) p->dragging = false;
-            if (msg == WM_CANCELMODE || (msg == WM_ENABLE && !wp) || (msg == WM_SHOWWINDOW && !wp))
+            if (msg == WM_CANCELMODE || msg == WM_KILLFOCUS ||
+                (msg == WM_CAPTURECHANGED && p->dragging) ||
+                ((msg == WM_ENABLE || msg == WM_SHOWWINDOW) && !wp)) {
                 p->cancelSeek();
-            if (p->dragging && (msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
-                const LONG position = seekFraction(w,GET_X_LPARAM(lp));
+            }
+            if (p->dragging && (down || msg == WM_MOUSEMOVE || msg == WM_LBUTTONUP)) {
+                // A menu or another window may have taken the button-up. Do
+                // not seek to the unrelated location of the next mouse move.
+                if (!p->session || GetCapture() != w || !IsWindowEnabled(w) ||
+                    (msg == WM_MOUSEMOVE && !(wp & MK_LBUTTON))) {
+                    p->cancelSeek();
+                    return 0;
+                }
+                POINT point{GET_X_LPARAM(lp),GET_Y_LPARAM(lp)};
+                const LONG position = p->seekFraction(point.x);
                 p->setSeekPosition(position);
                 if (msg == WM_LBUTTONUP) {
-                    if (p->session && GetCapture() == w && IsWindowEnabled(w)) {
-                        ++p->pointerSeeks;
-                        p->queueSeek(position);
+                    ++p->pointerSeeks;
+                    p->queueSeek(position);
+                    p->endSeekDrag();
+                    // A leave notification may have been consumed during capture.
+                    RECT client{};
+                    GetClientRect(w,&client);
+                    TRACKMOUSEEVENT leave{sizeof(leave),TME_LEAVE,w,0};
+                    if (!PtInRect(&client,point) || !TrackMouseEvent(&leave)) {
+                        p->hideHover();
+                        return 0;
                     }
-                    p->cancelSeek();
                 }
+                p->hoverAt(point,position);
                 return 0;
             }
-            if (msg == WM_MOUSEMOVE) p->hoverAt({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)});
-            if (msg == WM_MOUSELEAVE || msg == WM_SHOWWINDOW) p->hideHover();
+            if (msg == WM_MOUSEMOVE) {
+                if (wp & MK_LBUTTON) p->hideHover();
+                else p->hoverAt({GET_X_LPARAM(lp),GET_Y_LPARAM(lp)},p->seekFraction(GET_X_LPARAM(lp)));
+            }
+            if ((msg == WM_MOUSELEAVE || msg == WM_WINDOWPOSCHANGED) && !p->dragging)
+                p->hideHover();
         }
         if (msg == WM_NCDESTROY) RemoveWindowSubclass(w,inputProc,id);
         return DefSubclassProc(w,msg,wp,lp);
@@ -945,7 +1275,7 @@ struct Pane {
         volume = control(TRACKBAR_CLASSW, L"Volume", TBS_NOTICKS | WS_TABSTOP, VolumeId);
         status = control(L"STATIC", L"", SS_NOTIFY | SS_CENTER | SS_CENTERIMAGE | SS_ENDELLIPSIS | SS_NOPREFIX, StatusId);
         endTime = control(L"STATIC", L"", SS_NOTIFY | SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX, EndTimeId);
-        tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
+        tips = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX | TTS_NOFADE | TTS_NOANIMATE,
                                0,0,0,0,wnd,nullptr,module,nullptr);
         for (HWND button : {previous, play, stopButton, nextFile, repeatButton, ab, mute, speed, fullButton, status, endTime}) {
             TOOLINFOW tool{sizeof(tool)};
@@ -998,7 +1328,10 @@ struct Pane {
         GetWindowTextW(item.hwndItem, label, _countof(label));
         const wchar_t* glyph = L"\uE72C";  // Replay
         if (item.hwndItem == repeatButton) glyph = repeat == RepeatOne ? L"\uE8ED" : L"\uE8EE";
-        if (item.hwndItem == fullButton) glyph = fullscreen ? L"\uE73F" : L"\uE740";
+        if (item.hwndItem == fullButton) {
+            HWND host=expandableHost();
+            glyph = (fullscreen || (host && IsZoomed(host))) ? L"\uE73F" : L"\uE740";
+        }
         if (item.hwndItem == previous) glyph = L"\uE892";
         if (item.hwndItem == stopButton) glyph = L"\uE71A";
         if (item.hwndItem == nextFile) glyph = L"\uE893";
@@ -1077,16 +1410,14 @@ struct Pane {
         HWND bar=draw.hdr.hwndFrom;
         RECT bounds{}; GetClientRect(bar,&bounds);
         int pos=static_cast<int>(SendMessageW(bar,TBM_GETPOS,0,0));
-        RECT thumb{};
-        SendMessageW(bar,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));
-        transport::slider(draw.hdc,bounds,pos,(thumb.left+thumb.right)/2,bar==volume,muted!=0,IsWindowEnabled(bar)!=FALSE,toolbarDpi,labels);
+        const int radius = transport::seekRadius(bounds.right,toolbarDpi);
+        const int span = bounds.right-2*radius;
+        const int center = radius+MulDiv(pos,span,1000);
+        transport::slider(draw.hdc,bounds,pos,center,bar==volume,muted!=0,IsWindowEnabled(bar)!=FALSE,toolbarDpi,labels);
         if (bar==seek && markA>=0 && session) {
             LONG length=readValue(session->abLength);
-            RECT channel{};
-            SendMessageW(bar,TBM_GETCHANNELRECT,0,reinterpret_cast<LPARAM>(&channel));
-            LONG width=thumb.right-thumb.left;
-            if (length>0) for (LONG mark : {markA,markB}) if (mark>=0 && mark<=length) {
-                int x=channel.left+width/2+MulDiv(mark,channel.right-channel.left-width,length);
+            if (length>0 && span>0) for (LONG mark : {markA,markB}) if (mark>=0 && mark<=length) {
+                int x=radius+MulDiv(mark,span,length);
                 transport::fill(draw.hdc,{x-1,3,x+2,bounds.bottom-3},RGB(255,152,41));
             }
         }
@@ -1096,6 +1427,14 @@ struct Pane {
     }
     void layout() {
         if (!fullButton || !status) return;
+        if (standalone) if (HWND d=panelDialog(wnd)) {
+            RECT bounds{};
+            GetClientRect(wnd,&bounds);
+            HWND view=GetParent(d);
+            SetWindowPos(view,HWND_TOP,0,0,bounds.right,bounds.bottom,SWP_NOACTIVATE);
+            positionEditor(view,d);
+        }
+        if (HWND host=expandableHost()) caption(fullButton,IsZoomed(host) ? L"Restore" : L"Maximize");
         HWND parent = fullscreen ? fullscreen : wnd;
         RECT r{}; GetClientRect(parent,&r);
         int w = r.right, h = r.bottom;
@@ -1176,8 +1515,10 @@ struct Pane {
     }
     void load(const wchar_t* file, bool replayFile = false, bool folderPlayback = false) {
         std::wstring next(file);
+        if (!replayFile) clearEditor();
         stop();
         path.swap(next);
+        reportedSize=0;
         retryCpu=false;
         health={}; resume=-1;
         mode=rendererPreference();
@@ -1198,7 +1539,15 @@ struct Pane {
         EnableWindow(play,FALSE);
 
         registerLock(path.c_str());
-        SetTimer(wnd, StartTimer, 100, nullptr);
+        // A single QuickShow request should start on the next tick. During
+        // key repeat, give the next selection time to cancel an unseen file.
+        UINT delay = 100;
+        if (standalone) {
+            const ULONGLONG now = GetTickCount64();
+            delay = lastSelection && now-lastSelection < 100 ? 60 : 15;
+            lastSelection = now;
+        }
+        SetTimer(wnd, StartTimer, delay, nullptr);
     }
     void restartRenderer(bool standardRetry) {
         const bool paused=readValue(session->pause)!=0;
@@ -1317,6 +1666,8 @@ struct Pane {
             closeHelper();
             if (registered) registerLock(L"");
         }
+        // The host may synchronously resize or close the pane during WM_NOTIFY.
+        if (state==Playing || state==Paused) reportVideoSize();
     }
 };
 
@@ -1326,6 +1677,9 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         p = new(std::nothrow) Pane;
         if (!p) return FALSE;
         p->wnd = w;
+        const auto create = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        const auto flags = static_cast<DWORD>(reinterpret_cast<ULONG_PTR>(create->lpCreateParams));
+        p->standalone = !(flags & (DVPCVF_Preview | DVPCVF_PlayDialog));
         SetWindowLongPtrW(w,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(p));
     }
     if (!p) return DefWindowProcW(w,msg,wp,lp);
@@ -1333,17 +1687,21 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_CREATE: return p->init() ? 0 : -1;
     case DVPLUGINMSG_GETCAPABILITIES:
         // Opus needs this at creation to route keys to modeless viewer popups.
-        return VPCAPABILITY_WANTMOUSEWHEEL | VPCAPABILITY_HASACCELERATORS |
-               VPCAPABILITY_FULLSCREENPREVIEW | VPCAPABILITY_HASDIALOGS;
+        return Pane::capabilities;
+    case DVPLUGINMSG_KEYMSG:
     case DVPLUGINMSG_TRANSLATEACCEL: {
         const auto key = reinterpret_cast<const MSG*>(lp);
-        return key && p->shortcut(key->message,key->wParam,key->lParam);
+        return key && p->shortcut(key->message,key->wParam,key->lParam,key->hwnd);
     }
     case WM_KEYDOWN: case WM_KEYUP: if (p->shortcut(msg,wp,lp)) return 0; break;
     case DVPLUGINMSG_FULLSCREENFROMPREVIEW: return p->toggleFullscreen();
-    case DVPLUGINMSG_MOUSEWHEEL: p->wheel(wp,lp); return 0;
+    case DVPLUGINMSG_MOUSEWHEEL:
+        if (p->standalone) if (HWND d=panelDialog(w))
+            return SendMessageW(GetParent(d),WM_MOUSEWHEEL,wp,lp);
+        p->wheel(wp,lp); return 0;
     case WM_MOUSEWHEEL: return SendMessageW(GetParent(w),msg,wp,lp);
     case WM_CONTEXTMENU:
+        if (p->standalone && panelDialog(w)) return 0;
         if (reinterpret_cast<HWND>(wp)==p->ab) {
             if (p->session) setValue(p->session->abCommand,2);
             return 0;
@@ -1434,23 +1792,47 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case DVPLUGINMSG_LOADW:
         if (!lp || mediaType(reinterpret_cast<LPCWSTR>(lp)) < 0) return FALSE;
-        p->load(reinterpret_cast<LPCWSTR>(lp)); return TRUE;
+        if (p->quickShowHost() && !preference(L"QuickShow",1,1)) {
+            // Decline before opening media. Metadata handling is independent.
+            if (!p->path.empty()) SendMessageW(w,DVPLUGINMSG_CLEAR,0,0);
+            return FALSE;
+        }
+        p->load(reinterpret_cast<LPCWSTR>(lp));
+        p->requestStandaloneKeys();
+        return TRUE;
+    case DVPLUGINMSG_GETPICSIZE:
+    case DVPLUGINMSG_GETORIGINALPICSIZE:
+    case DVPLUGINMSG_GETEFFECTIVEPICSIZE:
+        if (!lp || !p->standaloneVideo()) return FALSE;
+        *reinterpret_cast<LPSIZE>(lp)=p->pictureSize(msg==DVPLUGINMSG_GETPICSIZE);
+        if (wp) *reinterpret_cast<int*>(wp)=0;
+        return TRUE;
     case DVPLUGINMSG_GETIMAGEINFOW:
         if (lp && !p->path.empty()) {
             auto info = reinterpret_cast<LPVIEWERPLUGINFILEINFOW>(lp);
+            if (p->standaloneVideo() && info->cbSize>=VIEWERPLUGINFILEINFOW_V1_SIZE)
+                info->szImageSize=p->pictureSize(false);
             info->dwFlags = DVPFIF_CanReturnViewer | DVPFIF_CanReturnFileInfo;
             info->wMajorType = static_cast<WORD>(mediaType(p->path.c_str())); return TRUE;
         }
         return FALSE;
     case DVPLUGINMSG_CLEAR: case DVPLUGINMSG_CLEARFORDELETE:
+        p->clearEditor();
+        p->detachKeys();
         p->leaveFullscreen(false);
         p->stop(msg == DVPLUGINMSG_CLEARFORDELETE); p->path.clear();
         p->stopped = false; EnableWindow(p->stopButton,FALSE);
         p->clockLayout(false);
         caption(p->status,L""); EnableWindow(p->play,FALSE); EnableWindow(p->seek,FALSE); return TRUE;
-    case DVPLUGINMSG_ISDLGMESSAGE:
-        return routeSettings(static_cast<HWND>(GetPropW(w,paneSettings)),reinterpret_cast<MSG*>(lp));
-    case DVPLUGINMSG_PREVENTAUTOSIZE: return TRUE;
+    case DVPLUGINMSG_ISDLGMESSAGE: {
+        auto key=reinterpret_cast<MSG*>(lp);
+        if (routeSettings(static_cast<HWND>(GetPropW(w,paneSettings)),key)) return TRUE;
+        return p->standalone && key && Pane::playbackKey(key->wParam) && key->hwnd==GetFocus() &&
+               p->shortcut(key->message,key->wParam,key->lParam,key->hwnd);
+    }
+    case DVPLUGINMSG_PREVENTAUTOSIZE:
+        // Let Opus apply its own QuickShow and standalone sizing preferences.
+        return !p->standalone;
     case WM_TIMER:
         if (wp == ClickTimer) {
             KillTimer(w,ClickTimer);
@@ -1472,7 +1854,9 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             p->changeRate(rates[LOWORD(wp)-FirstRateId]); return 0;
         }
         if (LOWORD(wp)==SettingsId) {
-            if (!showSettings(p->fullscreen ? p->fullscreen : GetAncestor(w,GA_ROOT),w)) MessageBeep(MB_ICONERROR);
+            if (p->quickShowHost()) {
+                if (!showEditor(w)) MessageBeep(MB_ICONERROR);
+            } else if (!showSettings(p->fullscreen ? p->fullscreen : GetAncestor(w,GA_ROOT),w)) MessageBeep(MB_ICONERROR);
             return 0;
         }
         if (LOWORD(wp)>=GpuId && LOWORD(wp)<=GpuId+Hardware) {
@@ -1506,7 +1890,17 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             if (p->ratePercent == 100) p->speedMenu(); else p->changeRate(100);
             return 0;
         }
-        if (LOWORD(wp) == FullscreenId) return p->toggleFullscreen();
+        if (LOWORD(wp) == FullscreenId) {
+            if (!p->standalone) return p->toggleFullscreen();
+            // A new top-level popup takes focus and causes QuickShow to dismiss itself.
+            // Menu-less standalone viewers can ignore the toolbar request. Use their
+            // own maximize/restore command so Windows preserves placement and focus.
+            if (HWND host=p->expandableHost())
+                return PostMessageW(host,WM_SYSCOMMAND,IsZoomed(host) ? SC_RESTORE : SC_MAXIMIZE,0);
+            NMHDR note{w,DVIEWERACTION_FULLSCREEN,DVPN_BUTTONACTION};
+            SendMessageW(GetParent(w),WM_NOTIFY,note.idFrom,reinterpret_cast<LPARAM>(&note));
+            return TRUE;
+        }
         if ((LOWORD(wp)==StatusId || LOWORD(wp)==EndTimeId) && HIWORD(wp)==STN_CLICKED && p->showClock && !p->stopped) {
             p->remaining = !p->remaining; savePreference(L"RemainingTime",p->remaining); p->refresh(); return 0;
         }
@@ -1575,6 +1969,8 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_DESTROY:
+        p->detachKeys();
+        p->clearEditor();
         if (HWND dialog=static_cast<HWND>(RemovePropW(w,paneSettings))) DestroyWindow(dialog);
         p->leaveFullscreen(false);
         p->stop();
@@ -1595,11 +1991,11 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoProperties |
                     DVPFIF_CanConfigure | DVPFIF_ProvideFileInfo;
-    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = 4;
+    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = MAKELONG(0,1);
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.0 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.1 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;
@@ -1626,7 +2022,7 @@ EXPORT HWND DVP_Configure(HWND parent, HWND, DWORD) {
 EXPORT BOOL DVP_ConfigureIsDialogMessageW(HWND dialog, LPMSG msg) {
     return routeSettings(dialog,msg);
 }
-EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD) {
+EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD flags) {
     if (!parent || !r) return nullptr;
     WNDCLASSW wc{}; wc.hInstance = module; wc.lpfnWndProc = procedure;
     wc.lpszClassName = windowClass; wc.hCursor = LoadCursorW(nullptr,IDC_ARROW);
@@ -1635,7 +2031,7 @@ EXPORT HWND DVP_CreateViewer(HWND parent, LPRECT r, DWORD) {
     wc.lpszClassName = fullscreenClass; wc.lpfnWndProc = Pane::fullProc;
     if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return nullptr;
     return CreateWindowExW(0,windowClass,L"VLC Media Viewer",WS_CHILD|WS_VISIBLE|WS_CLIPCHILDREN|WS_CLIPSIBLINGS,
-                           r->left,r->top,r->right-r->left,r->bottom-r->top,parent,nullptr,module,nullptr);
+                           r->left,r->top,r->right-r->left,r->bottom-r->top,parent,nullptr,module,reinterpret_cast<LPVOID>(static_cast<ULONG_PTR>(flags)));
 }
 EXPORT void DVP_Uninit() {
     releaseMetadata();

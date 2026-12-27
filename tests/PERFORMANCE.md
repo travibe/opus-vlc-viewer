@@ -35,3 +35,28 @@ Use a separate test profile or a disposable machine. Do not enable the stock plu
 3. Time selection-to-highlight, selection-to-first-picture, tree and pane drags, resize, scrolling, sorting, switching folders, copy and deletion of scratch copies. Record p50, p95, worst stall and counts above 16.7, 33 and 100 ms. These are diagnostic buckets, not universal pass thresholds.
 4. Measure host plus helper CPU, private bytes, read operations, dropped frames and frame intervals. Check a 30-minute soak and repeated transitions, repeat on a second PC and controlled slower storage. Verify clicks, cancellation, sharpness, aspect ratio and A/V sync. Different output resolutions must be disclosed.
 5. Reject any repeatable noticeable input regression. Reproduce, isolate and fix it or leave the change out. Show limitations, hardware, matched conditions and negative findings alongside results. Do not claim superiority until actual comparisons support the specific claim.
+
+## Standalone startup and file changes
+
+Run `tools\build-standalone.cmd` in the project folder. The manifest enables Windows support for layered child windows used by the GPU renderer. Without it the benchmark can silently exercise Standard, so the test also checks the live renderer. Use fresh paths for these generated silent clips.
+
+```powershell
+ffmpeg -nostdin -v error -n -f lavfi -i testsrc2=size=640x360:rate=30:duration=14 -vf drawbox=x=280:y=140:w=80:h=80:color=red:t=fill -an -c:v libx264 -preset veryfast build\red.mp4
+ffmpeg -nostdin -v error -n -f lavfi -i testsrc2=size=640x360:rate=30:duration=14 -vf drawbox=x=280:y=140:w=80:h=80:color=blue:t=fill -an -c:v libx264 -preset veryfast build\blue.mkv
+.\build\standalone.exe dist\OpusVlcViewer.dll build\red.mp4 build\blue.mkv 0
+.\build\standalone.exe dist\OpusVlcViewer.dll build\red.mp4 build\blue.mkv 2
+```
+
+The SDK host creates a hidden standalone viewer. It measures the synchronous load call, first picture signal, seek readiness, the same measurements after switching, closing, and time from closing to exclusive file access. Standard samples the rendered marker through WM_PRINTCLIENT. GPU samples VLC's displayed-picture counter, which can lag behind the actual picture. Compare versions within a mode. Neither measures visible QuickShow latency in Opus. Rows with a positive dismiss value intentionally close early and use -1 for skipped measurements.
+
+Each run finishes with 21 loads spaced by 30 ms of message processing. Use `--burst` as the last argument for this phase alone. Record process starts and the slowest call alongside final frame time. Confirm real QuickShow sizing, focus, keyboard and mouse dismissal separately in Opus.
+
+## Seek bar checks
+
+Run tests/local_smoke.py with three generated clips (MP4, MKV and FLAC, each at least 20 seconds) and OPUS_VLC_TEST_BIN set to the extracted directory. Run once with OPUS_VLC_TEST_RENDERER set to 0 and again with 2. Use a separate process for each test below, setting only the listed test variables to 1. Check for "Private test desktop verified" before trusting pointer or pixel results. The child process must select its own desktop before initializing Tk. Do not discard a failed hit test without checking which window received it.
+
+- OPUS_VLC_INTERRUPT_TEST checks cancellation, capture theft, missing button-up, Escape, focus changes, disabling, hiding, switching files and the next click.
+- OPUS_VLC_SEEK_TEST with OPUS_VLC_HOVER_TEST checks timestamp accuracy, enlarged text, cursor hit testing, target selection and playback time.
+- OPUS_VLC_REPAINT_TEST samples actual fill and knob pixels before and after release at three widths, paused and playing.
+- OPUS_VLC_RESIZE_TEST tests 80 width changes and 240 pointer gestures per clip.
+- Build tests/seek_clock.cpp with C++17 assertions enabled to check the millisecond conversion, slider round trips and stale playback samples.

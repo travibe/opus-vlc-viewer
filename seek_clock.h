@@ -10,6 +10,14 @@ constexpr std::int64_t seekTargetMs(std::int64_t length, long position) {
     return (length / 1000) * position + (length % 1000) * position / 1000;
 }
 
+// Round to the nearest slider tick. Truncating twice moves the knob back
+// a tick for most durations, including a seek to the last playable ms.
+constexpr long seekBarPosition(std::int64_t length, std::int64_t time) {
+    if (time <= 0 || length <= 0) return 0;
+    if (time >= length - 1) return 1000;
+    return static_cast<long>(1000.0 * time / length + 0.5);
+}
+
 // LibVLC can briefly report the pre-seek clock even after reporting the new time.
 // During settling, advance only within the range reachable from the latest seek.
 struct SeekClock {

@@ -64,6 +64,8 @@ inline void cone(HDC dc,RECT area,int size) {
     RestoreDC(dc,saved);
 }
 
+// The custom knob, pointer mapping and A-B marks use the same endpoints.
+inline int seekRadius(int width,UINT dpi) { return std::min(width/2,MulDiv(6,dpi,96)); }
 inline void slider(HDC dc,RECT r,int value,int center,bool volume,bool muted,bool enabled,UINT dpi,HFONT font) {
     const int w=r.right,h=r.bottom;
     if (w<2 || h<2) return;
@@ -93,7 +95,7 @@ inline void slider(HDC dc,RECT r,int value,int center,bool volume,bool muted,boo
             DrawTextW(dc,label,-1,&box,DT_RIGHT|DT_SINGLELINE|DT_TOP|DT_NOPREFIX);
         }
     } else {
-        int rad=std::min(w/2,px(6)),mid=h/2,half=std::max(1,px(4));
+        int rad=seekRadius(w,dpi),mid=h/2,half=std::max(1,px(4));
         int x=std::clamp(center,rad,w-rad);
         SetDCPenColor(dc,edge); SetDCBrushColor(dc,RGB(77,80,85));
         RoundRect(dc,1,mid-half,w-1,mid+half,half,half);

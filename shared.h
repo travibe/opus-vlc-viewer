@@ -25,6 +25,8 @@ struct Session {
     // RC6 only. The pane requests a mark or reset, the helper owns both points.
     volatile LONG abCommand, abStart, abEnd, abLength, abWraps;
     volatile LONG autoMode, needStandard, primeStill;
+    // Only the standalone-v1 protocol publishes this packed display size.
+    volatile LONG displaySize;
 };
 inline LONG readValue(volatile LONG& v) { return InterlockedCompareExchange(&v, 0, 0); }
 inline void setValue(volatile LONG& v, LONG n) { InterlockedExchange(&v, n); }

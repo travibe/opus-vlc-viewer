@@ -4,27 +4,14 @@ STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMEN
 CAPTION "VLC Media Viewer"
 FONT 9, "Segoe UI"
 BEGIN
-    GROUPBOX "Playback", -1, 7, 4, 249, 61
-    AUTOCHECKBOX "&Autoplay new files", 201, 16, 16, 115, 12
-    AUTOCHECKBOX "Always start &muted", 202, 136, 16, 114, 12
-    AUTOCHECKBOX "Show album &art when available", 203, 16, 31, 226, 12
-    AUTOCHECKBOX "Adjust reported dimensions for non-square pi&xels", 204, 16, 46, 230, 12
-    GROUPBOX "Mouse controls", -1, 7, 70, 249, 109
-    LTEXT "&Click", -1, 16, 86, 75, 10
-    COMBOBOX 211, 95, 83, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "&Double-click", -1, 16, 104, 75, 10
-    COMBOBOX 212, 95, 101, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Middle &button", -1, 16, 122, 75, 10
-    COMBOBOX 213, 95, 119, 151, 114, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Mouse &wheel", -1, 16, 140, 75, 10
-    COMBOBOX 214, 95, 137, 151, 85, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "S&eek step (seconds)", -1, 16, 158, 77, 10
-    COMBOBOX 215, 95, 155, 151, 95, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Video &renderer", -1, 16, 189, 78, 10
-    COMBOBOX 216, 95, 186, 151, 70, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    LTEXT "GPU modes are experimental. Standard is the default.", -1, 16, 205, 235, 12
-    DEFPUSHBUTTON "OK", IDOK, 146, 223, 52, 16
-    PUSHBUTTON "Cancel", IDCANCEL, 204, 223, 52, 16
+#include "settings_fields.rcinc"
+END
+
+103 DIALOGEX 0, 0, 263, 246
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS | WS_BORDER
+FONT 9, "Segoe UI"
+BEGIN
+#include "settings_fields.rcinc"
 END
 
 102 DIALOGEX 0, 0, 330, 226
@@ -32,13 +19,17 @@ STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMEN
 CAPTION "VLC Media Viewer diagnostics"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT "Report a problem", -1, 9, 7, 312, 11
-    LTEXT "Describe what happened and remove anything private. Only the text below is copied or saved. Nothing is sent automatically.", -1, 9, 21, 312, 24
-    EDITTEXT 301, 9, 47, 312, 101, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
-    LTEXT "Clipboard history and saved files can persist. GitHub issues are public. The browser opens a blank issue without your report.", -1, 9, 152, 312, 23
-    LTEXT "", 305, 9, 177, 312, 20
-    PUSHBUTTON "&Copy text", 302, 9, 201, 62, 17
-    PUSHBUTTON "Save &as...", 303, 76, 201, 62, 17
-    PUSHBUTTON "Open &GitHub...", 304, 143, 201, 85, 17
-    DEFPUSHBUTTON "&Discard", IDCANCEL, 259, 201, 62, 17
+#include "report_fields.rcinc"
+END
+
+104 DIALOGEX 0, 0, 330, 226
+STYLE DS_SETFONT | WS_CHILD | WS_CLIPSIBLINGS | WS_BORDER
+FONT 9, "Segoe UI"
+BEGIN
+#include "report_fields.rcinc"
+
+    LTEXT "", 306, 9, 152, 312, 26, NOT WS_VISIBLE
+    EDITTEXT 307, 9, 180, 312, 14, ES_AUTOHSCROLL | WS_TABSTOP | NOT WS_VISIBLE
+    PUSHBUTTON "Confirm", 308, 164, 201, 89, 17, NOT WS_VISIBLE
+    PUSHBUTTON "Back", 309, 259, 201, 62, 17, NOT WS_VISIBLE
 END

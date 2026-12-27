@@ -8,6 +8,14 @@ int main() {
     static_assert(seekTargetMs(20000, 1000) == 19999);
     static_assert(seekTargetMs(0, 1000) == 0);
     static_assert(seekTargetMs(INT64_MAX, 500) == INT64_MAX / 2);
+    static_assert(seekBarPosition(0, 0) == 0);
+    static_assert(seekBarPosition(20000, -1) == 0);
+    static_assert(seekBarPosition(20000, 19999) == 1000);
+    static_assert(seekBarPosition(100, 125) == 1000);
+    for (auto length : {2001LL, 20907LL, 3599999LL, 9200711LL, 17000000000LL}) {
+        for (long i = 0; i <= 1000; ++i)
+            assert(seekBarPosition(length,seekTargetMs(length,i)) == i);
+    }
     SeekClock clock;
     clock.request(30000, 1000);
     assert(clock.sample(30000, 1050) == 30000);

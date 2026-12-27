@@ -18,6 +18,34 @@ import winreg
 
 if not __debug__:
     raise RuntimeError("Run this assertion-based test without python -O")
+def isolate_desktop():
+    # SetThreadDesktop is thread-local. Doing it in a launcher does not
+    # reliably put the Python process that creates the controls there.
+    ui = C.WinDLL("user32", use_last_error=True)
+    ui.CreateDesktopW.argtypes = [W.LPCWSTR, W.LPCWSTR, C.c_void_p, W.DWORD, W.DWORD, C.c_void_p]
+    ui.CreateDesktopW.restype = W.HANDLE
+    ui.SetThreadDesktop.argtypes = [W.HANDLE]
+    ui.GetThreadDesktop.argtypes = [W.DWORD]
+    ui.GetThreadDesktop.restype = W.HANDLE
+    ui.GetUserObjectInformationW.argtypes = [W.HANDLE, C.c_int, C.c_void_p, W.DWORD, C.POINTER(W.DWORD)]
+    name = "OpusSeekTest-" + uuid.uuid4().hex
+    desk = ui.CreateDesktopW(name, None, None, 0, 0x10000000, None)
+    if not desk or not ui.SetThreadDesktop(desk):
+        raise C.WinError(C.get_last_error())
+    current = ui.GetThreadDesktop(C.windll.kernel32.GetCurrentThreadId())
+    actual, required = C.create_unicode_buffer(128), W.DWORD()
+    if not ui.GetUserObjectInformationW(current, 2, actual, C.sizeof(actual), C.byref(required)):
+        raise C.WinError(C.get_last_error())
+    assert actual.value == name, "test window must use a private desktop"
+    print("Private test desktop verified", flush=True)
+
+
+if any(os.getenv("OPUS_VLC_" + name + "_TEST") for name in
+       ("HOVER", "RESIZE", "INTERRUPT", "REPAINT", "VOLUME", "SEEK")):
+    isolate_desktop()
+elif os.getenv("OPUS_VLC_TEST_SWITCH"):
+    isolate_desktop()
+
 import tkinter as tk
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -112,6 +140,8 @@ def start(path, expected_state=1):
     assert s.path == str(path)
     wait(lambda: s.state in (expected_state, 4, 5))
     assert s.state == expected_state, f"playback failed, state {s.state}"
+    if os.getenv("OPUS_VLC_INTERRUPT_TEST") or os.getenv("OPUS_VLC_RESIZE_TEST"):
+        print(path.suffix, "GPU surface" if s.surface != get(0) else "Standard surface", flush=True)
     return mapping, s
 
 def click(control):
@@ -367,17 +397,23 @@ def check_navigation():
     finally:
         controls.RemoveWindowSubclass(parent, host, 1)
 
+def seek_bounds(bar):
+    rect = W.RECT()
+    user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+    user.GetDpiForWindow.argtypes = [W.HWND]
+    assert user.GetClientRect(bar, C.byref(rect))
+    radius = min(rect.right//2, (6*user.GetDpiForWindow(bar)+48)//96)
+    return radius, rect.right-radius
+
+
 def seek_gesture(fraction, drag_to=None, paused_session=None):
     bar = get(103)
     bounds = W.RECT()
     user.GetClientRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
     assert user.GetClientRect(bar, C.byref(bounds))
-    channel, thumb = W.RECT(), W.RECT()
-    send(bar, 0x41A, 0, C.addressof(channel))  # TBM_GETCHANNELRECT
-    send(bar, 0x419, 0, C.addressof(thumb))  # TBM_GETTHUMBRECT
-    half_thumb = (thumb.right - thumb.left) / 2
+    left, right = seek_bounds(bar)
     def point(f):
-        x = channel.left + half_thumb + f * (channel.right - channel.left - 2 * half_thumb)
+        x = left + f * (right-left)
         return (bounds.bottom // 2 << 16) | round(x)
     send(bar, 0x201, 1, point(fraction))  # WM_LBUTTONDOWN
     if paused_session is not None:
@@ -495,11 +531,7 @@ def check_rc_controls(s):
     wait(lambda: not text_of(get(173)).startswith("-"))
     send(pane, 0x111, 173, get(173))
     wait(lambda: text_of(get(173)).startswith("-") and not text_of(clock).startswith("-"))
-    thumb, channel = W.RECT(), W.RECT()
-    send(seek, 0x419, 0, C.addressof(thumb))
-    send(seek, 0x41a, 0, C.addressof(channel))
-    span = thumb.right - thumb.left
-    left, right = channel.left + span//2, channel.right - (span+1)//2
+    left, right = seek_bounds(seek)
     x = (left + right)//2
     send(seek, 0x200, 0, (12 << 16) | x)
     tip = user.FindWindowExW(None, None, "tooltips_class32", None)
@@ -687,11 +719,22 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "VLC Media Viewer 1.0.0 x64" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "VLC Media Viewer 1.0.1 x64" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
     assert "Bar presses " in snapshot[0] and "Volume releases " in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)
     print("Audio switch, subtitle on/off, frame step and diagnostics passed",flush=True)
+
+def hit_details(hit, bar):
+    # Report only window classes, geometry and ownership. No titles or paths.
+    def describe(w):
+        name, r, pid = C.create_unicode_buffer(128), W.RECT(), W.DWORD()
+        user.GetClassNameW(W.HWND(w), name, len(name))
+        user.GetWindowRect(W.HWND(w), C.byref(r))
+        user.GetWindowThreadProcessId(W.HWND(w), C.byref(pid))
+        return name.value, (r.left, r.top, r.right, r.bottom), pid.value == os.getpid()
+    return describe(hit), describe(bar), describe(pane), describe(root.winfo_id())
+
 
 def check_hover_hit(bar, point, gesture, session):
     # Use only on an isolated test desktop. Direct SendMessage clicks alone
@@ -706,7 +749,9 @@ def check_hover_hit(bar, point, gesture, session):
     rect, bounds = W.RECT(), W.RECT()
     assert user.GetWindowRect(bar, C.byref(bounds))
     cursor = W.POINT(bounds.left + (point & 65535), bounds.top + (point >> 16))
-    assert user.WindowFromPoint(cursor) == bar, "test needs an unobstructed pane"
+    hit = user.WindowFromPoint(cursor)
+    if hit != bar:
+        raise AssertionError(("seek hit test blocked", hit_details(hit, bar), cursor.x, cursor.y))
     send(bar, 0x200, 0, point)
     tip, pid = None, W.DWORD()
     while True:
@@ -736,10 +781,11 @@ def check_hover_hit(bar, point, gesture, session):
         send(pane, 0x113, 2, 0)
         elapsed = text_of(get(105)).split()[0]
         assert elapsed == f"{target//60:02}:{target%60:02}", (label, elapsed, target)
-        # Native fade-out can outlast the click. Its window must stay inert.
+        # A timestamp still visible after release must stay transparent to clicks.
         assert user.WindowFromPoint(cursor) == bar
         assert send(tip, 0x84, 0, ((cursor.y & 65535) << 16) | (cursor.x & 65535)) == -1
         gesture((point & 65535)+1, (point & 65535)+1)
+        send(bar, 0x2a3, 0, 0)  # A normal hover ends when the pointer leaves.
         wait(lambda: not user.IsWindowVisible(tip), 1)
     finally:
         send(bar, 0x2a3, 0, 0)
@@ -840,16 +886,59 @@ def check_seek_paint(path):
                 assert color == expected, (path.suffix, width, s.state, step, center, x, hex(color), hex(expected))
         finally:
             user.ReleaseDC(bar, dc)
+    if os.getenv("OPUS_VLC_RESIZE_TEST"):
+        user.WindowFromPoint.argtypes = [W.POINT]
+        user.WindowFromPoint.restype = W.HWND
+        user.GetWindowRect.argtypes = [W.HWND, C.POINTER(W.RECT)]
+        click(101)
+        wait(lambda: s.state==2)
+        before = s.seekCount
+        for step, width in enumerate((220, 680, 266, 680)*20):
+            check_toolbar_width(width)
+            left, right = seek_bounds(bar)
+            rect = W.RECT()
+            assert user.GetWindowRect(bar, C.byref(rect))
+            for x in (left, right, (left+right)//2):
+                point = (12<<16) | x
+                send(bar, 0x200, 0, point)
+                hit = user.WindowFromPoint(W.POINT(rect.left+x, rect.top+12))
+                assert hit == bar, (path.suffix, step, width, x, hit_details(hit,bar))
+                send(bar, 0x201, 1, point)
+                check()
+                if x in (left,right):
+                    dc = user.GetDC(bar)
+                    try:
+                        inside = 1 if x == left else left+right-2
+                        color = gdi.GetPixel(dc, inside, (rect.bottom-rect.top)//2)
+                        assert color == 0xf6f3ef, (path.suffix, step, width, x, hex(color), hit_details(hit,bar))
+                    finally:
+                        user.ReleaseDC(bar,dc)
+                send(bar, 0x1f, 0, 0)
+        assert before == s.seekCount
+        print(path.suffix, "80 resizes and 240 seek hit, paint and cancellation checks passed", flush=True)
+        return
     for paused in (True, False):
         click(101)
         wait(lambda: s.state == (2 if paused else 1))
         for width in (680, 266, 220):
             check_toolbar_width(width)
-            thumb, channel = W.RECT(), W.RECT()
-            send(bar, 0x419, 0, C.addressof(thumb))
-            send(bar, 0x41a, 0, C.addressof(channel))
-            span = thumb.right - thumb.left
-            left, right = channel.left + span//2, channel.right - (span+1)//2
+            left, right = seek_bounds(bar)
+            step = 0
+            for x, edge in ((left, 0), (right, left+right-1)):
+                send(bar, 0x201, 1, (12 << 16) | x)
+                check()
+                rect = W.RECT()
+                assert user.GetClientRect(bar, C.byref(rect))
+                dc = user.GetDC(bar)
+                try:
+                    # The outermost pixel can be XORed by the native focus rectangle.
+                    inside = 1 if edge == 0 else edge-1
+                    assert gdi.GetPixel(dc, inside, rect.bottom//2) == 0xf6f3ef, (
+                        width, x, edge, root.winfo_width(), root.winfo_height(),
+                        [hex(gdi.GetPixel(dc, abs(edge-i), rect.bottom//2)) for i in range(7)])
+                finally:
+                    user.ReleaseDC(bar, dc)
+                send(bar, 0x1f, 0, 0)
             for step, pct in enumerate((20, 80, 15, 70, 25, 60), 1):
                 pt = (12 << 16) | (left + (right-left)*pct//100)
                 before = s.seekCount
@@ -882,6 +971,70 @@ def check_seek_paint(path):
             print(path.suffix, width, "paused" if paused else "playing", "seek fill and drag passed", flush=True)
 
 
+def check_seek_interruptions(path):
+    mapping, s = start(path)
+    bar = get(103)
+    user.GetCapture.restype = W.HWND
+    wait(lambda: user.IsWindowEnabled(bar) and s.seekable)
+    click(101)
+    wait(lambda: s.state == 2)
+    failures = []
+    for width in (680, 220):
+        check_toolbar_width(width)
+        left, right = seek_bounds(bar)
+        def pt(pct):
+            return (12 << 16) | (left + (right-left)*pct//100)
+        def thumb():
+            return send(bar, 0x400, 0, 0)
+        for action in ("cancel", "stolen", "missed up", "escape", "focus", "disabled", "hidden"):
+            send(pane, 0x113, 2, 0)
+            initial, count = thumb(), s.seekCount
+            send(bar, 0x201, 1, pt(80))
+            assert user.GetCapture() == bar
+            send(bar, 0x200, 1, pt(60))
+            send(pane, 0x113, 2, 0)  # A playback tick must not move the drag preview.
+            assert abs(thumb()-600) < 12
+            if action == "cancel":
+                send(bar, 0x1f, 0, 0)
+            elif action == "stolen":
+                user.SetCapture(W.HWND(get(101)))
+            elif action == "missed up":
+                send(bar, 0x200, 0, pt(30))
+            elif action == "escape":
+                send(bar, 0x100, 0x1b, 0)
+                send(bar, 0x101, 0x1b, 1 << 30)
+            elif action == "focus":
+                user.SetFocus(W.HWND(get(101)))
+            elif action == "disabled":
+                user.EnableWindow(W.HWND(bar), False)
+                user.EnableWindow(W.HWND(bar), True)
+            else:
+                user.ShowWindow(W.HWND(bar), 0)
+                user.ShowWindow(W.HWND(bar), 5)
+            captured = user.GetCapture()
+            if captured == bar or thumb() != initial:
+                failures.append((width, action, "held" if captured == bar else "released", initial, thumb()))
+            if action == "stolen":
+                assert captured == get(101), "viewer stole back capture"
+            if captured:
+                user.ReleaseCapture()
+            send(bar, 0x202, 0, pt(30))
+            assert s.seekTo == -1 and s.seekCount == count
+            # The next gesture must work without a click to reset the control.
+            send(bar, 0x201, 1, pt(25))
+            send(bar, 0x202, 0, pt(25))
+            wait(lambda: s.seekTo == -1 and s.seekCount > count, 2)
+            assert s.seekCount == count+1 and abs(s.position-250) < 12
+    # Changing the file with a drag held must not carry the old target over.
+    send(bar, 0x201, 1, pt(70))
+    assert user.GetCapture() == bar
+    load(audio if path == video else video)
+    send(bar, 0x202, 0, pt(70))
+    assert user.GetCapture() != bar and thumb() == 0 and not user.IsWindowEnabled(bar)
+    print(path.suffix, "interrupted gestures and next-click checks", failures or "passed", flush=True)
+    assert not failures, failures
+
+
 def check_seek_releases(path):
     # Use the actual Windows trackbar and the player in the SDK host.
     mapping, s = start(path)
@@ -892,11 +1045,7 @@ def check_seek_releases(path):
     wait(lambda: s.state == 2)
     for width in (220, 680):
         check_toolbar_width(width)
-        thumb, channel = W.RECT(), W.RECT()
-        send(bar, 0x419, 0, C.addressof(thumb))
-        send(bar, 0x41A, 0, C.addressof(channel))
-        span = thumb.right - thumb.left
-        left, right = channel.left + span//2, channel.right - (span+1)//2
+        left, right = seek_bounds(bar)
         mid = (left+right)//2
         def point(x):
             return (12 << 16) | (x & 0xffff)
@@ -915,6 +1064,35 @@ def check_seek_releases(path):
             assert s.seekCount == before+1 and abs(s.position-expected) <= 2
         if os.getenv("OPUS_VLC_HOVER_TEST"):
             check_hover_hit(bar, point(mid), gesture, s)
+            # Keep the timestamp through capture and even a trip outside.
+            user.FindWindowExW.restype = W.HWND
+            initial = s.seekCount
+            for cancel in (0x1f, None):
+                send(bar, 0x201, 1, point(mid))
+                assert user.GetCapture() == bar
+                tip = None
+                while True:
+                    tip = user.FindWindowExW(None, tip, "tooltips_class32", None)
+                    assert tip, "missing timestamp on press"
+                    if user.IsWindowVisible(tip) and text_of(tip):
+                        break
+                for x in (left, right, -30, right+40, mid):
+                    send(bar, 0x200, 1, point(x))
+                    if x < left or x > right:
+                        send(bar, 0x2a3, 0, 0)
+                    pos = send(bar, 0x400, 0, 0)
+                    seconds = min(s.abLength-1, s.abLength*pos//1000)//1000
+                    assert user.IsWindowVisible(tip) and text_of(tip) == f"{seconds//60}:{seconds%60:02}", (x, pos, text_of(tip), seconds)
+                    assert user.GetCapture() == bar and initial == s.seekCount
+                if cancel:
+                    send(bar, cancel, 0, 0)
+                else:
+                    user.ReleaseCapture()
+                wait(lambda: not user.IsWindowVisible(tip), 1)
+                assert user.GetCapture() != bar and initial == s.seekCount
+            gesture(mid, -20)
+            wait(lambda: not user.IsWindowVisible(tip), 1)
+
             # Exercise pixels on both sides of a whole second, including
             # fractions where rounding to the nearest second would be wrong.
             for x in (left+(right-left)*14//100, left+(right-left)*15//100, right-1):
@@ -953,7 +1131,11 @@ def check_seek_releases(path):
 
 
 try:
-    if os.getenv("OPUS_VLC_REPAINT_TEST"):
+    if os.getenv("OPUS_VLC_INTERRUPT_TEST"):
+        for sample in (video, second, audio):
+            check_seek_interruptions(sample)
+        sys.exit(0)
+    if os.getenv("OPUS_VLC_REPAINT_TEST") or os.getenv("OPUS_VLC_RESIZE_TEST"):
         for sample in (video, second, audio):
             check_seek_paint(sample)
         sys.exit(0)

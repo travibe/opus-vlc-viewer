@@ -1,0 +1,9 @@
+    LTEXT "Report a problem", -1, 9, 7, 312, 11
+    LTEXT "Describe what happened and remove anything private. Only the text below is copied or saved. Nothing is sent automatically.", -1, 9, 21, 312, 24
+    EDITTEXT 301, 9, 47, 312, 101, ES_MULTILINE | ES_WANTRETURN | ES_AUTOVSCROLL | WS_VSCROLL | WS_TABSTOP
+    LTEXT "Clipboard history and saved files can persist. GitHub issues are public. The browser opens a blank issue without your report.", 310, 9, 152, 312, 23
+    LTEXT "", 305, 9, 177, 312, 20
+    PUSHBUTTON "&Copy text", 302, 9, 201, 62, 17
+    PUSHBUTTON "Save &as...", 303, 76, 201, 62, 17
+    PUSHBUTTON "Open &GitHub...", 304, 143, 201, 85, 17
+    DEFPUSHBUTTON "&Discard", IDCANCEL, 259, 201, 62, 17

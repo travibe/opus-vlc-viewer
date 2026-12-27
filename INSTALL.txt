@@ -1,4 +1,39 @@
-VLC Media Viewer for Directory Opus - 1.0.0 (Windows x64)
+VLC Media Viewer for Directory Opus - 1.0.1 (Windows x64)
+
+Back up your current plugin before upgrading. See installation steps below.
+Thanks to medp7060 for the seek bar proposal and testing, mochomorocho
+and departure05 for the QuickShow feedback, and BitByte for reporting
+intermittent seeking. This community plugin was developed with OpenAI Codex.
+
+QuickShow in Directory Opus
+To skip this plugin in QuickShow, clear "Use in QuickShow" under Viewer
+settings > Playback. It defaults to on. The change starts with the next
+file. Opus chooses the fallback, which may have no preview for that format.
+Re-enable it from the viewer pane or the plugin's Configure button in Opus.
+The setting leaves the viewer pane, metadata, columns and tooltips alone.
+Opus gives both standalone viewers the same plugin flags. Detection uses
+the window layout, so custom or future viewer layouts may behave differently.
+
+Under Preferences > Viewer > Standalone Viewer > QuickShow, enable
+"Add all files to next/previous list" to include videos when using the
+arrow keys. This also includes other non-picture files. Space and Escape
+follow the Opus settings. Try M for mute and E for frame step. F expands
+and restores a windowed QuickShow preview using Windows maximize and
+restore, keeping the title bar. The embedded pane retains full screen.
+While standalone media is open, a Windows message filter on that viewer's
+own thread translates unmodified M, E and F for the focused viewer. When
+an in-window dialog is focused, its controls receive keyboard input first. It
+does not install a system-wide keyboard hook, store input or send it anywhere.
+It is removed when the last standalone preview on that thread is cleared.
+
+In QuickShow, Viewer settings and playback diagnostics open inside the
+preview. Escape returns to the video.
+Use the scrollbars if the preview is small. Save as accepts a full drive
+path to a new .txt file here. Use the viewer pane for the usual file picker.
+Copy or save a draft before leaving QuickShow. Clicking outside the window
+or opening a browser can dismiss the preview and discard the draft.
+The plugin reports video dimensions to Opus and leaves window sizing to
+the host. The size initially reported while loading is 640 x 360 plus controls.
 
 Install Directory Opus 13 x64 and the VLC 3.x x64 desktop player.
 For custom VLC installs on fixed local drives the helper checks the

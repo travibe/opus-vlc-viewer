@@ -5,11 +5,11 @@
 
 **Play video and audio with VLC right in the Directory Opus 13 viewer pane.** You can keep selecting files while the next clip loads. You can also turn off the built-in **Video & Audio** plugin and keep media tooltips and columns, even with the viewer pane closed.
 
-**[Download 1.0.0 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0/OpusVlcViewer-1.0.0-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.0.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
+**[Download 1.0.1 for Windows x64 (ZIP)](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.1/OpusVlcViewer-1.0.1-win-x64.zip)** · [Install](#install-or-upgrade) · [Release notes and checksum](downloads/v1.0.1.md) · [Give feedback](https://github.com/travibe/opus-vlc-viewer/discussions)
 
-**Version 1.0.0** brings together the dark playback controls, A–B loops, media details and [three rendering modes](#choose-a-video-renderer). Standard is the default. GPU playback is optional.
+**New in 1.0.1** · QuickShow now lets Opus size the window, keeps settings and diagnostics inside the preview, and gives you a checkbox to opt out. The seek bar shows the time throughout a drag and reaches both ends. [What changed and what we tested](downloads/v1.0.1.md)
 
-**Upgrading from RC6?** This build addresses a Preferences window that could leave Opus stuck. It also keeps the blue seek bar in sync with the knob as you drag or jump between points. Hover over a spot to see the whole second you'll seek to. [What changed and what we tested](downloads/v1.0.0.md)
+Thanks to **medp7060** for the proposed seek bar changes and testing, **mochomorocho** and **departure05** for the QuickShow reports, and **BitByte** for the earlier seek report.
 
 [![RC6 stopped with the orange cone, dark toolbar and volume meter](docs/images/rc6-stopped.png)](docs/images/rc6-stopped.png)
 
@@ -23,13 +23,13 @@ Right-click Play or the picture to change viewer settings, pick audio tracks or 
 - **Symantec (Broadcom), December 14** — Closed the review with “Detection Removed.” The SHA-256 in the response matches the RC3 helper.
 - **Microsoft, December 12** — Classified the file as “Not malware” and said it removed the detection. Cloud and client checks still showed as pending when I checked that day.
 
-The reviews above apply only to the RC3 helper. The 1.0.0 viewer and player are different, unsigned binaries. A matching SHA-256 confirms that you downloaded the published file. It does not establish that the file is safe.
+The reviews above apply only to the RC3 helper. The 1.0.1 viewer and player are different, unsigned binaries. A matching SHA-256 confirms that you downloaded the published file. It does not establish that the file is safe.
 
 The [independent RC3 rebuild on GitHub](https://github.com/travibe/opus-vlc-viewer/actions/runs/48984973561) matched the published helper’s machine code and data after accounting for compiler records and timestamps.
 
 [The GitHub Windows build of RC4](https://github.com/travibe/opus-vlc-viewer/actions/runs/48992797416) passed the dependency, plugin export, seek clock and packaging checks. The release ZIP was built locally. Use the published checksum to verify your download.
 
-If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the 1.0.0 ZIP checksum](downloads/v1.0.0.md#download-verification).
+If you get a warning, leave protection enabled and hold off on running the file. Please [report the version, filename, SHA-256 and detection name](https://github.com/travibe/opus-vlc-viewer/issues/new) without sharing personal paths. [Check the 1.0.1 ZIP checksum](downloads/v1.0.1.md#download-verification).
 
 [![RC3 playing a sunset video at 0:20 of 0:48, with the seek bar and playback controls below](docs/images/video.png)](docs/images/video.png)
 
@@ -45,13 +45,24 @@ This plugin runs LibVLC in a separate process. I used **OpenAI Codex** to write 
 
 You need **64-bit Directory Opus 13** and the [64-bit VLC 3.x desktop player](https://www.videolan.org/vlc/download-windows.html). Use a trusted machine-wide VLC installation in a protected folder. The helper checks the registered install directory, App Paths and uninstall location on fixed local drives, then the standard Program Files folder. It skips network paths and junctions. Portable and per-user installs are outside that search. The plugin and helper are unsigned.
 
-1. [Download the 1.0.0 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.0/OpusVlcViewer-1.0.0-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
+1. [Download the 1.0.1 ZIP](https://github.com/travibe/opus-vlc-viewer/releases/download/v1.0.1/OpusVlcViewer-1.0.1-win-x64.zip) and extract it. In Opus, enter `/home/Viewers` in the location bar to find the installation folder.
 2. Finish any file operations and fully exit Opus. In File Explorer, open that folder. By default it's `C:\Program Files\GPSoftware\Directory Opus\Viewers`. If upgrading, back up both existing plugin files and the entire OpusVlc folder outside Viewers.
 3. Copy **`OpusVlcViewer.dll`**, **`OpusVlcPlayer.exe`** and the **entire `OpusVlc` folder** there. Replace the older plugin files if upgrading. The new folder contains MediaInfo and its license.
 4. Start Opus. Open **Settings → Preferences → Viewer → Plugins**. Enable **VLC Media Viewer** and move it above **Video & Audio**. You can disable **Video & Audio**. Leave the separate audio-tag and thumbnail providers enabled.
 5. Open the viewer pane and select a local video or music file. Right-click Play or the picture and choose **Viewer settings**. You can also select **VLC Media Viewer** in the same preferences panel and click **Configure**.
 
 **To switch back**, re-enable **Video & Audio** and uncheck **VLC Media Viewer**. To roll back, fully exit Opus and restore both plugin files and the OpusVlc folder together. To uninstall, move those three items outside Viewers while Opus is closed.
+
+## QuickShow
+
+Select a video and use your Opus QuickShow key, usually **Space**. Opus controls the maximum window size. The player reports the video dimensions once VLC reads them.
+
+- Press **M** to mute, **E** to step one frame, or **F** to maximize and restore the preview.
+- For **Left** and **Right** to include videos, enable **Preferences → Viewer → Standalone Viewer → QuickShow → Add all files to next/previous list**. That includes other file types too.
+- Open **Viewer settings** or **Report a problem** without leaving the preview. **Escape** backs out one level. Clicking outside can still close the preview and discard a draft. In QuickShow, Save as takes a full path to a new local text file.
+- To opt out, uncheck **Viewer settings → Playback → Use in QuickShow**. This applies to the next file. Opus picks the fallback, so some formats may have no preview. The regular viewer pane, tooltips and columns stay available. You can turn it back on from the pane or **Configure**.
+
+The plugin uses the window layout to recognize QuickShow. Custom layouts may behave differently. For keyboard shortcuts it filters messages on the active standalone viewer thread only, with no global keyboard hook or input logging.
 
 ## Try it in a folder
 
@@ -69,7 +80,7 @@ The older examples below show file switching and the audio spectrum.
 | What you want to do | Default controls |
 | --- | --- |
 | Play or pause | Click the picture or spectrum, or press **Space**. |
-| Find a scene | Click or drag the seek bar, even while paused. Hover to see the time. |
+| Find a scene | Click or drag the seek bar, even while paused. Hover or hold the knob to see the time. |
 | Skip ahead or back | Roll the wheel over the picture or seek bar, or press **←** / **→**. The default jump is five seconds. |
 | Go through a folder | Use **Previous**, **Stop** or **Next**. The repeat button cycles through off, folder and one file. |
 | Change speed | Click **1×** to choose a speed from 0.5× to 2×. Click the new speed to reset it. |
@@ -80,7 +91,7 @@ The older examples below show file switching and the audio spectrum.
 | Check a playback problem | Right-click Play or the picture and choose **Report a problem / playback diagnostics**. Edit, copy, save or discard the text. |
 | Recover after the player exits unexpectedly | If **Retry** appears, review the report before retrying or switching files. GPU playback can first retry on Standard. |
 
-Keyboard shortcuts work when the viewer has focus.
+These controls apply to the focused viewer pane. [QuickShow](#quickshow) uses its own shortcuts.
 
 ### Choose a video renderer
 
@@ -201,6 +212,7 @@ Next up are everyday browsing performance, slower storage, language labels for t
 17. ~~Add the dark transport controls, separate clocks, volume meter, stopped cone and A–B loops.~~ 1.0 RC6
 18. ~~Ship Standard, Automatic and Hardware Accelerated playback in one package with a saved preference and fallback.~~ 1.0 RC6
 19. ~~Improve Preferences reopening, dragging, repeated seeks, hover timing and volume adjustment.~~ 1.0.0
+20. ~~Add QuickShow sizing, shortcuts, in-window dialogs and an opt-out. Keep the timestamp visible while dragging and improve interrupted seeks.~~ 1.0.1
 
 </details>
 
