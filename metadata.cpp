@@ -191,8 +191,8 @@ struct Probe {
         auto value = get(General, name);
         return value.empty() && fallback ? get(General, fallback) : value;
     }
-    DWORD number(Stream kind, LPCWSTR key) const {
-        auto value = get(kind, key);
+    DWORD number(Stream kind, LPCWSTR key, size_t index = 0) const {
+        auto value = get(kind, key, index);
         return value.empty() || value.front() == L'-' ? 0 : wcstoul(value.c_str(), nullptr, 10);
     }
     DWORD total(LPCWSTR key, LPCWSTR position) const {
@@ -207,8 +207,8 @@ struct Probe {
         n = wcstoul(digits, &end, 10);
         return end != digits && !*end && n <= INT_MAX ? n : 0;
     }
-    double decimal(Stream kind, LPCWSTR key) const {
-        auto value = get(kind, key);
+    double decimal(Stream kind, LPCWSTR key, size_t index = 0) const {
+        auto value = get(kind, key, index);
         double result{};
         double scale = 1;
         for (wchar_t c : value) {
@@ -489,11 +489,19 @@ LONG previewHeaderSize(HMODULE module, LPCWSTR path, HANDLE abort) {
     if (!local.load(module)) return 0;
     std::unique_ptr<std::remove_pointer_t<HMODULE>,decltype(&FreeLibrary)> library(local.library,FreeLibrary);
     Probe probe(local);
-    if (!probe.scan(path,abort,0) || probe.streams(Video)!=1) return 0;
-    double w=probe.number(Video,L"Width"), h=probe.number(Video,L"Height");
-    const double pixel=probe.decimal(Video,L"PixelAspectRatio");
+    if (!probe.scan(path,abort,0) || !probe.streams(Video)) return 0;
+    // This is only a prediction. VLC confirms the selected track during playback.
+    // Keep the metadata work bounded even if a file reports many tracks.
+    DWORD index=0;
+    const DWORD count=std::min<DWORD>(probe.streams(Video),16);
+    if (count>1) for (DWORD i=0; i<count; ++i) {
+        if (cancelled(abort)) return 0;
+        if (probe.get(Video,L"Default",i)==L"Yes") { index=i; break; }
+    }
+    double w=probe.number(Video,L"Width",index), h=probe.number(Video,L"Height",index);
+    const double pixel=probe.decimal(Video,L"PixelAspectRatio",index);
     if (pixel>0) w*=pixel;
-    const auto rotation=probe.get(Video,L"Rotation");
+    const auto rotation=probe.get(Video,L"Rotation",index);
     const auto angle=wcstol(rotation.c_str(),nullptr,10)%180;
     if (angle==90 || angle==-90) std::swap(w,h);
     else if (angle) return 0;

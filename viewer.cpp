@@ -489,12 +489,19 @@ static bool quickFrame(HWND host) {
            !FindWindowExW(host,nullptr,STATUSCLASSNAMEW,nullptr) &&
            !FindWindowExW(host,nullptr,L"dopus.button.display",nullptr);
 }
-static void prepareOpening(HWND host,const wchar_t* path) {
+static bool isViewerFrame(HWND host) {
     wchar_t name[48]{};
-    if (!host || IsWindowVisible(host) || GetWindowThreadProcessId(host,nullptr)!=GetCurrentThreadId() ||
-        !GetClassNameW(host,name,_countof(name)) || lstrcmpiW(name,L"dopus.viewpicframe") ||
-        !quickFrame(host) || !preference(L"QuickShow",1,1)) return;
-    std::atomic_store(&pendingOpen,OpeningSize::start(host,path));
+    return GetClassNameW(host,name,_countof(name)) && !lstrcmpiW(name,L"dopus.viewpicframe");
+}
+static bool offerViewer(HWND host,const wchar_t* path,int type) {
+    // Declining LOAD after Opus picked us shows an error over the next viewer.
+    // Only opt out for a QuickShow frame. File information is handled separately.
+    if (!host || !isViewerFrame(host) || !quickFrame(host)) return true;
+    if (!preference(L"QuickShow",1,1)) return false;
+    if (type==DVPMajorType_Movie && !IsWindowVisible(host) &&
+        GetWindowThreadProcessId(host,nullptr)==GetCurrentThreadId())
+        std::atomic_store(&pendingOpen,OpeningSize::start(host,path));
+    return true;
 }
 
 struct Pane {
@@ -615,11 +622,13 @@ struct Pane {
             !(GetWindowLongPtrW(host,GWL_STYLE)&WS_MAXIMIZEBOX)) return nullptr;
         return host;
     }
+    static constexpr LONG initialPicture=MAKELONG(640,360);
     SIZE pictureSize(bool includeControls) const {
         // Opus may ask during LOAD, before the asynchronous player has opened the track.
         // Give it a bounded initial size. Never resize or reposition its window ourselves.
         const LONG sizeNow=reportedSize ? reportedSize : openingSize ? readValue(openingSize->result) : 0;
-        SIZE size = sizeNow ? SIZE{LOWORD(sizeNow),HIWORD(sizeNow)} : SIZE{640,360};
+        const LONG packed=sizeNow ? sizeNow : initialPicture;
+        SIZE size{LOWORD(packed),HIWORD(packed)};
         if (includeControls) {
             const int dpi=GetDpiForWindow(wnd);
             const auto px=[dpi](int n){return MulDiv(n,dpi,96);};
@@ -628,13 +637,20 @@ struct Pane {
         }
         return size;
     }
-    void reportVideoSize(bool early=false) {
+    void reportVideoSize(bool early=false, bool firstShow=false) {
         if (!standalone || fullscreen || confirmedSize || !standaloneVideo()) return;
-        const LONG packed=early ? (openingSize ? readValue(openingSize->result) : 0)
-                                : (session ? readValue(session->displaySize) : 0);
-        if (!LOWORD(packed) || !HIWORD(packed)) return;
-        confirmedSize=!early;
-        cancelOpeningSize();
+        LONG packed=early ? (openingSize ? readValue(openingSize->result) : 0)
+                          : (session ? readValue(session->displaySize) : 0);
+        if (!LOWORD(packed) || !HIWORD(packed)) {
+            // A size query alone leaves the previous window rectangle in place.
+            // Let Opus apply its QuickShow limit before showing the frame, even
+            // if the worker is busy or skipped. Keep the pending hint alive.
+            if (!firstShow || reportedSize || !isViewerFrame(GetParent(wnd))) return;
+            packed=initialPicture;
+        } else {
+            confirmedSize=!early;
+            cancelOpeningSize();
+        }
         if (reportedSize==packed) return;
         reportedSize=packed;
         DVPNMSIZECHANGE note{};
@@ -711,7 +727,7 @@ struct Pane {
                 readValue(session->frames),readValue(session->lostFrames),
                 readValue(session->audioBuffers));
         }
-        swprintf_s(result,L"VLC Media Viewer 1.0.2 Dev 2 x64   |   Host %s\r\n"
+        swprintf_s(result,L"VLC Media Viewer 1.0.2 Dev 3 x64   |   Host %s\r\n"
             L"Format %.10s   |   %s   |   %s\r\nRenderer preference: %s\r\n%sWheel step %d s   |   Metadata read-only",host,ext.c_str(),state,
             preview.source ? (session && readValue(session->directInput) ? L"GPU / stream" : L"GPU / path") :
             pictures ? (retryCpu ? L"Standard retry" : L"Standard") : L"Idle",rendererNames[mode],details,seekStep());
@@ -719,11 +735,24 @@ struct Pane {
             if (!showEditor(wnd,result)) MessageBeep(MB_ICONERROR);
         } else DialogBoxParamW(module,MAKEINTRESOURCEW(102),fullscreen ? fullscreen : wnd,reportProc,reinterpret_cast<LPARAM>(result));
     }
+    bool expanded() const {
+        if (fullscreen) return true;
+        HWND host=expandableHost();
+        return host && IsZoomed(host);
+    }
+    DWORD doubleClickAction() const {
+        // An unassigned double-click is also a way out of an enlarged view.
+        // Leave explicit mouse bindings and ordinary single-click timing alone.
+        const DWORD action=preference(L"DoubleClick",0,7);
+        return !action && expanded() ? 2 : action;
+    }
     void mouseAction(DWORD action) {
+        // A stopped or failed player has no session, but must still let us exit.
+        // Use the same host-aware route as the toolbar and F key.
+        if (action==2) { SendMessageW(wnd,WM_COMMAND,FullscreenId,0); return; }
         if (!session) return;
         switch (action) {
         case 1: SendMessageW(wnd,WM_COMMAND,PlayId,0); break;
-        case 2: toggleFullscreen(); break;
         case 3: SendMessageW(wnd,WM_COMMAND,MuteId,0); break;
         case 4: case 5:
             if (readValue(session->seekable))
@@ -1156,10 +1185,12 @@ struct Pane {
                 p->mouseAction(preference(L"MiddleClick",3,7));
                 return 0;
             }
-            if (msg == WM_LBUTTONDBLCLK && preference(L"DoubleClick",0,7)) {
-                KillTimer(p->wnd,ClickTimer);
-                p->mouseAction(preference(L"DoubleClick",0,7));
-                return 0;
+            if (msg == WM_LBUTTONDBLCLK) {
+                if (const DWORD action=p->doubleClickAction()) {
+                    KillTimer(p->wnd,ClickTimer);
+                    p->mouseAction(action);
+                    return 0;
+                }
             }
             if (msg == WM_LBUTTONDOWN || msg == WM_LBUTTONDBLCLK) {
                 SetFocus(w);
@@ -1179,7 +1210,7 @@ struct Pane {
                     (readValue(p->session->state) == Playing || readValue(p->session->state) == Paused);
                 ReleaseCapture();
                 if (toggle) {
-                    if (preference(L"DoubleClick",0,7)) SetTimer(p->wnd,ClickTimer,GetDoubleClickTime(),nullptr);
+                    if (p->doubleClickAction()) SetTimer(p->wnd,ClickTimer,GetDoubleClickTime(),nullptr);
                     else p->mouseAction(preference(L"Click",1,7));
                 }
                 return 0;
@@ -1404,10 +1435,8 @@ struct Pane {
         GetWindowTextW(item.hwndItem, label, _countof(label));
         const wchar_t* glyph = L"\uE72C";  // Replay
         if (item.hwndItem == repeatButton) glyph = repeat == RepeatOne ? L"\uE8ED" : L"\uE8EE";
-        if (item.hwndItem == fullButton) {
-            HWND host=expandableHost();
-            glyph = (fullscreen || (host && IsZoomed(host))) ? L"\uE73F" : L"\uE740";
-        }
+        const bool exitView=item.hwndItem==fullButton && expanded();
+        if (item.hwndItem==fullButton) glyph=exitView ? L"\uE73F" : L"\uE740";
         if (item.hwndItem == previous) glyph = L"\uE892";
         if (item.hwndItem == stopButton) glyph = L"\uE71A";
         if (item.hwndItem == nextFile) glyph = L"\uE893";
@@ -1417,7 +1446,7 @@ struct Pane {
         const bool disabled = (item.itemState & ODS_DISABLED) != 0;
         const bool pressed = (item.itemState & ODS_SELECTED) != 0;
         RECT box = item.rcItem;
-        const bool highlighted = (item.hwndItem == repeatButton && repeat != RepeatOff) ||
+        const bool highlighted = exitView || (item.hwndItem == repeatButton && repeat != RepeatOff) ||
                                  (item.hwndItem==ab && markA>=0);
         const bool flat = item.hwndItem==mute || item.hwndItem==speed;
         HDC dc=item.hDC;
@@ -1447,7 +1476,16 @@ struct Pane {
         bool textButton=item.hwndItem==ab || item.hwndItem==speed || (item.hwndItem==play && !wcscmp(label,L"Retry"));
         SelectObject(dc,textButton ? labels : icons);
         if (pressed) OffsetRect(&box,1,1);
-        if (!highContrast && (item.hwndItem==previous || item.hwndItem==nextFile ||
+        // Keep the icon alone in narrow panes. A wide button names the action.
+        if (item.hwndItem==fullButton && box.right>=MulDiv(100,toolbarDpi,96)) {
+            RECT symbol=box;
+            symbol.right=symbol.left+MulDiv(27,toolbarDpi,96);
+            DrawTextW(dc,glyph,-1,&symbol,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);
+            SelectObject(dc,labels);
+            RECT text=box;
+            text.left=symbol.right;
+            DrawTextW(dc,label,-1,&text,DT_SINGLELINE|DT_LEFT|DT_VCENTER|DT_NOPREFIX);
+        } else if (!highContrast && (item.hwndItem==previous || item.hwndItem==nextFile ||
             item.hwndItem==stopButton || (item.hwndItem==play && (!wcscmp(label,L"Play") || !wcscmp(label,L"Pause"))))) {
             // Filled transport marks and double triangles with end stops.
             int x=(box.left+box.right)/2, y=(box.top+box.bottom)/2;
@@ -1539,7 +1577,8 @@ struct Pane {
         const int btn=std::min(scale(28),stack ? (inner-4*gap)/7 : (inner-4*gap-rate-scale(62))/8);
         const int big=btn+gap, side=std::min(row,btn), offset=(row-side)/2;
         const int group=pad+big+2*gap, extras=group+3*btn+gap;
-        const int vol=std::min(scale(88),stack ? inner-rate-btn : w-pad-(extras+4*btn+rate));
+        const int extraLabel=inner>=scale(500) ? scale(100) : 0;
+        const int vol=std::min(scale(88),stack ? inner-rate-btn : w-pad-(extras+extraLabel+4*btn+rate));
         const int rightRow=stack ? buttons+row : buttons;
         const int clock=showClock ? std::min(inner/3,scale(showFilename ? 150 : 58)) : inner;
         const int tail=showClock ? std::min(inner/3,scale(60)) : 0;
@@ -1553,10 +1592,10 @@ struct Pane {
             {previous,group,buttons+offset,btn,side},
             {stopButton,group+btn,buttons+offset,btn,side},
             {nextFile,group+2*btn,buttons+offset,btn,side},
-            {fullButton,extras,buttons+offset,btn,side},
-            {repeatButton,extras+btn,buttons+offset,btn,side},
-            {ab,extras+2*btn,buttons+offset,btn,side},
-            {speed,stack ? pad : extras+3*btn,rightRow,rate,row},
+            {fullButton,extras,buttons+offset,btn+extraLabel,side},
+            {repeatButton,extras+extraLabel+btn,buttons+offset,btn,side},
+            {ab,extras+extraLabel+2*btn,buttons+offset,btn,side},
+            {speed,stack ? pad : extras+extraLabel+3*btn,rightRow,rate,row},
             {mute,w-pad-vol-btn,rightRow,btn,row},
             {volume,w-pad-vol,rightRow,vol,row}
         };
@@ -1877,19 +1916,22 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return p->drawSlider(*reinterpret_cast<NMCUSTOMDRAW*>(lp));
         break;
     }
-    case DVPLUGINMSG_LOADW:
+    case DVPLUGINMSG_LOADW: {
         if (!lp || mediaType(reinterpret_cast<LPCWSTR>(lp)) < 0) return FALSE;
         if (p->quickShowHost() && !preference(L"QuickShow",1,1)) {
             // Decline before opening media. Metadata handling is independent.
             if (!p->path.empty()) SendMessageW(w,DVPLUGINMSG_CLEAR,0,0);
             return FALSE;
         }
+        const bool firstShow=p->standalone && !p->lastSelection && p->quickShowHost() &&
+                             !IsWindowVisible(GetParent(w));
         p->load(reinterpret_cast<LPCWSTR>(lp));
         p->requestStandaloneKeys();
         // If identification got there first, notify while the frame is still
         // hidden. Never wait on I/O or the decoder in the host thread.
-        if (p->openingSize) p->reportVideoSize(true);
+        if (firstShow) p->reportVideoSize(true,true);
         return TRUE;
+    }
     case DVPLUGINMSG_GETPICSIZE:
     case DVPLUGINMSG_GETORIGINALPICSIZE:
     case DVPLUGINMSG_GETEFFECTIVEPICSIZE:
@@ -1981,7 +2023,8 @@ static LRESULT CALLBACK procedure(HWND w, UINT msg, WPARAM wp, LPARAM lp) {
             return 0;
         }
         if (LOWORD(wp) == FullscreenId) {
-            if (!p->standalone) return p->toggleFullscreen();
+            KillTimer(w,ClickTimer);
+            if (p->fullscreen || !p->standalone) return p->toggleFullscreen();
             // A new top-level popup takes focus and causes QuickShow to dismiss itself.
             // Menu-less standalone viewers can ignore the toolbar request. Use their
             // own maximize/restore command so Windows preserves placement and focus.
@@ -2081,11 +2124,11 @@ EXPORT BOOL DVP_IdentifyW(LPVIEWERPLUGININFOW info) {
     if (!info || info->cbSize < VIEWERPLUGININFOW_V1_SIZE) return FALSE;
     info->dwFlags = DVPFIF_ExtensionsOnly | DVPFIF_NoThumbnails | DVPFIF_NoProperties |
                     DVPFIF_CanConfigure | DVPFIF_ProvideFileInfo;
-    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = MAKELONG(2,2);
+    info->dwVersionHigh = MAKELONG(0,1); info->dwVersionLow = MAKELONG(3,2);
     info->uiMajorFileType = DVPMajorType_Movie;
     info->idPlugin = {0x609146a1,0xbcbd,0x4aca,{0x81,0x39,0xce,0xac,0xef,0x14,0xaf,0x08}};
     StringCchCopyW(info->lpszName,info->cchNameMax,L"VLC Media Viewer");
-    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.2 Dev 2 with optional GPU rendering");
+    StringCchCopyW(info->lpszDescription,info->cchDescriptionMax,L"VLC Media Viewer 1.0.2 Dev 3 with optional GPU rendering");
     std::wstring extensions = std::wstring(videoExts) + L";" + audioExts;
     StringCchCopyW(info->lpszHandleExts,info->cchHandleExtsMax,extensions.c_str());
     return TRUE;
@@ -2094,8 +2137,7 @@ EXPORT BOOL DVP_IdentifyFileW(HWND owner, LPWSTR path, LPVIEWERPLUGINFILEINFOW i
     int type = mediaType(path);
     if (!info || type < 0 || (info->dwFlags & DVPFIF_Thumbnail) ||
         (abort && WaitForSingleObject(abort,0) == WAIT_OBJECT_0)) return FALSE;
-    if (type==DVPMajorType_Movie && !(info->dwFlags & DVPFIF_WantFileInfo))
-        prepareOpening(owner,path);
+    if (!(info->dwFlags & DVPFIF_WantFileInfo) && !offerViewer(owner,path,type)) return FALSE;
     info->dwFlags = DVPFIF_CanReturnViewer | DVPFIF_CanReturnFileInfo;
     info->wMajorType = static_cast<WORD>(type);
     return TRUE;

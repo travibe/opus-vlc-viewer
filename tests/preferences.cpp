@@ -59,7 +59,7 @@ int wmain(int argc,wchar_t** argv) {
             check((firstList.empty() || exts==firstList) && exts.find(L";.flac;.wav;")!=std::wstring::npos &&
                 exts.find(L";.mpa")!=std::wstring::npos,"format list survives host capacity change");
             firstList=exts;
-            check(wcsstr(description,L"1.0.2 Dev 2")!=nullptr,"host lists the release version correctly");
+            check(wcsstr(description,L"1.0.2 Dev 3")!=nullptr,"host lists the release version correctly");
         }
         WNDCLASSW test{};
         test.lpszClassName=L"TestPrefsActivation";
@@ -382,6 +382,29 @@ int wmain(int argc,wchar_t** argv) {
         CheckDlgButton(panel(),205,BST_UNCHECKED);
         SendMessageW(panel(),WM_COMMAND,IDOK,0);
         auto loadSample=[&](HWND w){return SendMessageW(w,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(sample));};
+        auto identifyFile=reinterpret_cast<PFNDVPIDENTIFYFILEW>(GetProcAddress(lib,"DVP_IdentifyFileW"));
+        WNDCLASSW frame{};
+        frame.lpszClassName=L"dopus.viewpicframe";
+        frame.hInstance=GetModuleHandleW(nullptr);
+        frame.lpfnWndProc=DefWindowProcW;
+        require(identifyFile && RegisterClassW(&frame),"test viewer class");
+        HWND quickHost=CreateWindowW(frame.lpszClassName,L"",WS_POPUP,0,0,600,400,
+                                    nullptr,nullptr,frame.hInstance,nullptr);
+        require(quickHost!=nullptr,"test QuickShow host");
+        auto offers=[&](HWND owner,DWORD flags,LPWSTR file,DWORD want){
+            VIEWERPLUGINFILEINFOW info{};info.cbSize=sizeof(info);info.dwFlags=flags;
+            return identifyFile(owner,file,&info,nullptr) && (info.dwFlags & want);
+        };
+        wchar_t audio[]=L"opt-out.flac";
+        check(!offers(quickHost,0,sample,DVPFIF_CanReturnViewer) &&
+              !offers(quickHost,0,audio,DVPFIF_CanReturnViewer),"opt-out before viewer selection");
+        check(offers(quickHost,DVPFIF_WantFileInfo,sample,DVPFIF_CanReturnFileInfo) &&
+              offers(quickHost,DVPFIF_WantFileInfo,audio,DVPFIF_CanReturnFileInfo),"QuickShow opt-out preserves metadata");
+        check(offers(host,0,sample,DVPFIF_CanReturnViewer),"ordinary window still offered viewer");
+        HWND strip=CreateWindowW(L"msctls_statusbar32",nullptr,WS_CHILD,0,0,0,0,quickHost,nullptr,frame.hInstance,nullptr);
+        check(strip && offers(quickHost,0,sample,DVPFIF_CanReturnViewer),"Opus standalone still offered viewer");
+        DestroyWindow(quickHost);
+        UnregisterClassW(frame.lpszClassName,frame.hInstance);
         check(!loadSample(standaloneView),"opted out QuickShow declines media");
         HWND previewTest=create(host,&rect,DVPCVF_Preview);
         check(previewTest && loadSample(previewTest),"embedded viewer unaffected by QuickShow opt-out");
@@ -410,6 +433,30 @@ int wmain(int argc,wchar_t** argv) {
         DestroyWindow(standaloneView);
         HWND pane=create(host,&rect,DVPCVF_Preview);
         require(pane!=nullptr,"pane");
+        HWND screenButton=GetDlgItem(pane,113);
+        HWND video=GetDlgItem(pane,0);
+        require(video && screenButton,"fullscreen controls");
+        check((GetClassLongPtrW(video,GCL_STYLE)&CS_DBLCLKS)!=0,"video surface receives double clicks");
+        auto dbl=[&](){
+            SendMessageW(video,WM_LBUTTONDBLCLK,MK_LBUTTON,MAKELPARAM(10,10));
+            SendMessageW(video,WM_LBUTTONUP,0,MAKELPARAM(10,10));
+        };
+        dbl();
+        check(GetParent(video)==pane,"ordinary unassigned double click stays in pane");
+        SendMessageW(screenButton,BM_CLICK,0,0);
+        check(GetParent(video)!=pane && GetParent(video)==GetParent(screenButton),"fullscreen button moves with video");
+        dbl();
+        check(GetParent(video)==pane && GetParent(screenButton)==pane,"double click exits after stop");
+        auto bindDouble=[](DWORD action){
+            require(RegSetKeyValueW(HKEY_CURRENT_USER,L"Software\\OpusVlcViewer",L"DoubleClick",
+                    REG_DWORD,&action,sizeof(action))==ERROR_SUCCESS,"set test double click");
+        };
+        bindDouble(2);
+        dbl();
+        check(GetParent(video)!=pane,"configured double click enters fullscreen");
+        dbl();
+        check(GetParent(video)==pane,"configured double click restores pane");
+        bindDouble(0);
         check(SendMessageW(pane,DVPLUGINMSG_PREVENTAUTOSIZE,0,0)!=0,"embedded sizing unchanged");
         SetFocus(host);
         check(!forward(pane,host,'M'),"embedded viewer leaves Lister shortcuts alone");

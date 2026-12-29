@@ -719,7 +719,7 @@ def check_tracks(clip):
     reader.start()
     send(pane,0x111,170,0)
     reader.join()
-    assert snapshot and "VLC Media Viewer 1.0.2 Dev 2 x64" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
+    assert snapshot and "VLC Media Viewer 1.0.2 Dev 3 x64" in snapshot[0] and "VLC 3." in snapshot[0] and "Seek requests 1" in snapshot[0]
     assert "Bar presses " in snapshot[0] and "Volume releases " in snapshot[0]
     assert Path(clip).stem not in snapshot[0] and "\\" not in snapshot[0] and "@" not in snapshot[0]
     print(snapshot[0],flush=True)

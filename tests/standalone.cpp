@@ -22,7 +22,8 @@ int wmain(int argc,wchar_t** argv) {
         const bool burstOnly=argc==6 && !wcscmp(argv[5],L"--burst");
         const bool opening=argc==6 && !wcscmp(argv[5],L"--opening");
         const bool quick=argc==6 && !wcscmp(argv[5],L"--quickshow");
-        require(argc==5 || burstOnly || opening || quick,"usage: standalone.exe viewer.dll red.mp4 blue.mkv 0|2 [--burst|--opening|--quickshow]");
+        const bool inspect=argc==6 && !wcscmp(argv[5],L"--sizes");
+        require(argc==5 || burstOnly || opening || quick || inspect,"usage: standalone.exe viewer.dll red.mp4 blue.mkv 0|2 [--burst|--opening|--quickshow|--sizes]");
         const bool gpu = !wcscmp(argv[4],L"2");
         require(gpu || !wcscmp(argv[4],L"0"),"invalid renderer");
         // DWM composition can fail on a private desktop. Use an invisible,
@@ -45,10 +46,58 @@ int wmain(int argc,wchar_t** argv) {
         std::wstring next=fs::absolute(argv[3]).wstring();
         Canvas canvas;
         WNDCLASSW wc{};
-        wc.lpszClassName=quick ? L"dopus.viewpicframe" : L"OpusVlcSizeHost";
+        wc.lpszClassName=(quick || inspect) ? L"dopus.viewpicframe" : L"OpusVlcSizeHost";
         wc.lpfnWndProc=testHost;
         wc.hInstance=GetModuleHandleW(nullptr);
         require(RegisterClassW(&wc)!=0,"size host class");
+        if (inspect) {
+            // Both arguments are silent local videos. Simulate Opus asking for
+            // dimensions during creation, then sample VLC's confirmed result.
+            auto identify=reinterpret_cast<PFNDVPIDENTIFYFILEW>(GetProcAddress(lib,"DVP_IdentifyFileW"));
+            require(identify,"identify");
+            puts("run,load_ms,early_width,early_height,final_width,final_height,changes,frame_ms,release_ms");
+            for (int i=0;i<6;++i) {
+                HWND host=CreateWindowExW(WS_EX_NOACTIVATE,wc.lpszClassName,L"Video sizing",WS_POPUP,
+                    0,0,1048,648,nullptr,nullptr,wc.hInstance,nullptr);
+                require(host,"host");
+                auto& file=i%2 ? next : path;
+                RECT bounds{0,0,1048,648};
+                VIEWERPLUGINFILEINFOW info{};
+                info.cbSize=sizeof(info);
+                info.dwFlags=DVPFIF_EnableHexIdent;
+                sizeChanges=0;
+                const double start=ms();
+                require(identify(host,file.data(),&info,nullptr),"identify");
+                HWND pane=create(host,&bounds,0);
+                require(pane && SendMessageW(pane,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(file.data())),"load");
+                const double opened=ms()-start;
+                SIZE first=sizeChanges ? lastSize : SIZE{};
+                HWND surface=GetDlgItem(pane,0);
+                double frame=-1;
+                while(ms()-start<2200) {
+                    pump(2);
+                    if (frame<0 && SendMessageW(surface,WM_APP+(gpu?174:188),0,0)>0) frame=ms()-start;
+                    if (frame>=0 && ms()-start>frame+190) break;
+                }
+                SIZE actual{};
+                require(SendMessageW(pane,DVPLUGINMSG_GETEFFECTIVEPICSIZE,0,reinterpret_cast<LPARAM>(&actual)),"size");
+                const double close=ms();
+                DestroyWindow(host);
+                job.drained();
+                HANDLE h=INVALID_HANDLE_VALUE;
+                do {
+                    h=CreateFileW(file.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,0,nullptr);
+                    if (h!=INVALID_HANDLE_VALUE || GetLastError()!=ERROR_SHARING_VIOLATION) break;
+                    pump(1);
+                } while(ms()-close<1500);
+                require(h!=INVALID_HANDLE_VALUE,"exclusive reopen");
+                CloseHandle(h);
+                printf("%d,%.2f,%ld,%ld,%ld,%ld,%d,%.2f,%.2f\n",i,opened,first.cx,first.cy,actual.cx,actual.cy,sizeChanges,frame,ms()-close);
+                fflush(stdout);
+            }
+            done(); FreeLibrary(lib); CoUninitialize();
+            return 0;
+        }
         if (quick) {
             // Reproduce Opus's order: IdentifyFile, CreateViewer, Load, GetImageInfo.
             // The supplied fixtures must be a 360x640 portrait and a 640x360 landscape.
@@ -71,14 +120,16 @@ int wmain(int argc,wchar_t** argv) {
                 HWND pane=create(host,&bounds,0);
                 require(pane && SendMessageW(pane,DVPLUGINMSG_LOADW,0,reinterpret_cast<LPARAM>(file.data())),"load");
                 const bool beforeShow=sizeChanges!=0;
-                if (beforeShow && i<12) ++early;
+                require(beforeShow,"no initial QuickShow size");
                 require(SendMessageW(pane,DVPLUGINMSG_GETIMAGEINFOW,0,reinterpret_cast<LPARAM>(&info)),"image info");
                 const SIZE expected=i%2 ? SIZE{640,360} : SIZE{360,640};
-                if (beforeShow) require(info.szImageSize.cx==expected.cx && info.szImageSize.cy==expected.cy,"initial size");
+                const bool correct=info.szImageSize.cx==expected.cx && info.szImageSize.cy==expected.cy;
+                if (correct && i<12) ++early;
+                require(correct || (info.szImageSize.cx==640 && info.szImageSize.cy==360),"unexpected fallback");
                 const double opened=ms()-start;
                 pump(500);
-                require(sizeChanges==1 && lastSize.cx==expected.cx && lastSize.cy>expected.cy,"late or stale resize");
-                printf("run=%d load=%.2f size=%.2f early=%d\n",i,opened,firstSizeAt-start,beforeShow);
+                require(sizeChanges==(correct ? 1 : 2) && lastSize.cx==expected.cx && lastSize.cy>expected.cy,"late or stale resize");
+                printf("run=%d load=%.2f size=%.2f early=%d\n",i,opened,firstSizeAt-start,correct);
                 DestroyWindow(host);
                 job.drained();
             }

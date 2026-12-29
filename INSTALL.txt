@@ -1,14 +1,28 @@
-VLC Media Viewer for Directory Opus - 1.0.2 Dev 2 (Windows x64)
+VLC Media Viewer for Directory Opus - 1.0.2 Dev 3 (Windows x64)
 
 LOCAL TEST BUILD for QuickShow startup. While Opus creates its window, the viewer can
 read up to 256 KiB of local video headers on a background thread for
 an early size hint. VLC confirms or corrects the size during playback.
-The usual VLC sizing applies when the header is unavailable.
+The viewer looks for a default among the first 16 video tracks, with
+the first stream as a fallback. When dimensions are unavailable at first
+display, Opus sizes a temporary preview using its own limits. A later
+resize is possible when the actual video dimensions become available.
 
 Back up your current plugin before upgrading. See installation steps below.
-Thanks to medp7060 for the seek bar proposal and testing, mochomorocho
+Thanks to medp7060 for the seek bar proposal and QuickShow diagnosis, mochomorocho
 and departure05 for the QuickShow feedback, and BitByte for reporting
 intermittent seeking. This community plugin was developed with OpenAI Codex.
+
+Fullscreen controls
+Use the button between Next and Repeat to enter or exit fullscreen in
+the viewer pane. The exit button turns blue in the dark theme. Narrow
+panes use only the icon. QuickShow uses Maximize and Restore to keep
+the preview open. To toggle both ways with the mouse, right-click Play,
+choose Viewer settings and set Double-click to Fullscreen. With None
+selected, double-click still leaves fullscreen or restores a maximized
+preview. Other assigned actions take priority. This also works after
+the clip finishes. In an enlarged view a single click can wait for the
+Windows double-click interval. The Play button responds immediately.
 
 QuickShow in Directory Opus
 To skip this plugin in QuickShow, clear "Use in QuickShow" under Viewer
